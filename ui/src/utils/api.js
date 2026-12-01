@@ -97,6 +97,16 @@ export const getMySubmissions = () =>
     headers: getHeaders(),
   }).then(handle);
 
+export const getCompanySubmittedCategories = (company = '', excludeAppId = null) => {
+  const params = new URLSearchParams();
+  if (company && company.trim()) params.set('company', company.trim());
+  if (excludeAppId) params.set('excludeAppId', String(excludeAppId));
+  const qs = params.toString();
+  return fetch(`${BASE_URL}/application/submitted-categories${qs ? `?${qs}` : ''}`, {
+    headers: getHeaders(),
+  }).then(handle);
+};
+
 export const deleteMyApplication = (appId) =>
   fetch(`${BASE_URL}/application/${appId}`, {
     method: 'DELETE',

@@ -219,7 +219,7 @@ public class InnovationDbContext : DbContext
             e.ToTable("application_details");
             e.Property(x => x.Id).HasColumnName("id");
             e.Property(x => x.ApplicationId).HasColumnName("application_id");
-            e.Property(x => x.Category).HasColumnName("category").HasMaxLength(50);
+            e.Property(x => x.Category).HasColumnName("category").HasMaxLength(255);
             e.Property(x => x.BriefStatement).HasColumnName("brief_statement").HasColumnType("text");
             e.Property(x => x.SignificantContribution).HasColumnName("significant_contribution").HasColumnType("text");
             e.Property(x => x.ImpactContribution).HasColumnName("impact_contribution").HasColumnType("text");

@@ -468,6 +468,7 @@ using (var scope = app.Services.CreateScope())
     try { await db2.Database.ExecuteSqlRawAsync("ALTER TABLE `past_winners` ADD COLUMN `caption` TEXT NULL;"); } catch {}
     try { await db2.Database.ExecuteSqlRawAsync("ALTER TABLE `past_winners` ADD COLUMN `year_str` VARCHAR(50) NULL;"); } catch {}
     try { await db2.Database.ExecuteSqlRawAsync("UPDATE `past_winners` SET `position` = 'Runner Up' WHERE LOWER(`position`) LIKE '%runner%';"); } catch {}
+    try { await db2.Database.ExecuteSqlRawAsync("ALTER TABLE `application_details` MODIFY COLUMN `category` VARCHAR(255) NULL;"); } catch {}
 
     if (!db2.PastWinners.Any(w => w.Category.Contains("OPPI") || w.Category.Contains("Sustainability")))
     {
@@ -672,6 +673,28 @@ static bool IsJuryCategoryMatch(string? juryCategory, string? appCategory)
     return jc.Contains(ac) || ac.Contains(jc);
 }
 
+static bool IsValidMobileWithOptionalExtension(string? mobile)
+{
+    if (string.IsNullOrWhiteSpace(mobile)) return false;
+    var trimmed = mobile.Trim();
+    if (trimmed.Length > 18) return false;
+    if (!System.Text.RegularExpressions.Regex.IsMatch(trimmed, @"^\+?[\d\s-]+$")) return false;
+
+    var sepMatch = System.Text.RegularExpressions.Regex.Match(trimmed, @"^(\+\d{1,3}|91|0)[\s-]+([\d\s-]+)$");
+    if (sepMatch.Success)
+    {
+        var restDigits = new string(sepMatch.Groups[2].Value.Where(char.IsDigit).ToArray());
+        return restDigits.Length == 10;
+    }
+
+    var compact = System.Text.RegularExpressions.Regex.Replace(trimmed, @"[\s-]+", "");
+    if (compact.StartsWith("+91")) return compact.Length == 13;
+    if (compact.StartsWith("+")) return System.Text.RegularExpressions.Regex.IsMatch(compact, @"^\+\d{1,3}\d{10}$");
+    if (compact.StartsWith("0")) return compact.Length == 11;
+    if (compact.StartsWith("91") && compact.Length == 12) return true;
+    return System.Text.RegularExpressions.Regex.IsMatch(compact, @"^\d{10}$");
+}
+
 
 // ========== AUTH ==========
 var auth = app.MapGroup("/auth").RequireRateLimiting("auth");
@@ -690,18 +713,36 @@ auth.MapPost("/register", async (RegisterDto dto, InnovationDbContext db,
 
     var vr = await v.ValidateAsync(dto);
     if (!vr.IsValid) return Results.BadRequest(new { errors = vr.Errors.Select(e => e.ErrorMessage) });
-    if (db.Users.Any(x => x.Email == dto.Email)) return Results.BadRequest(new { message = "Email already registered" });
+
+    var trimmedEmail = (dto.Email ?? "").Trim();
+    if (db.Users.Any(x => x.Email.ToLower() == trimmedEmail.ToLower()))
+        return Results.BadRequest(new { message = "Email already registered" });
+
+    var normalizedMobile = new string((dto.Mobile ?? "").Where(char.IsDigit).ToArray());
+    if (normalizedMobile.Length > 10) normalizedMobile = normalizedMobile[^10..];
+    var existingMobiles = await db.Users
+        .Where(x => x.Mobile != null && x.Mobile != "")
+        .Select(x => x.Mobile!)
+        .ToListAsync();
+    var isDuplicateMobile = existingMobiles.Any(m =>
+    {
+        var digits = new string(m.Where(char.IsDigit).ToArray());
+        if (digits.Length > 10) digits = digits[^10..];
+        return digits == normalizedMobile;
+    });
+    if (isDuplicateMobile)
+        return Results.BadRequest(new { message = "Mobile number is already registered" });
 
     var user = new User { 
         Title = dto.Title,
-        FirstName = dto.First_Name, 
-        MiddleName = dto.Middle_Name,
-        LastName = dto.Last_Name, 
+        FirstName = dto.First_Name.Trim(), 
+        MiddleName = dto.Middle_Name?.Trim(),
+        LastName = dto.Last_Name.Trim(), 
         Dob = dto.Dob,
         Gender = dto.Gender,
         Organisation = dto.Organisation,
-        Email = dto.Email,
-        Mobile = dto.Mobile, 
+        Email = trimmedEmail,
+        Mobile = normalizedMobile, 
         PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password),
         Role = "USER", 
         CreatedAt = DateTime.UtcNow 
@@ -971,6 +1012,48 @@ api.MapGet("/application/my-submissions", async (HttpContext ctx, InnovationDbCo
     return Results.Ok(list);
 });
 
+api.MapGet("/application/submitted-categories", async (string? company, int? excludeAppId, HttpContext ctx, InnovationDbContext db) =>
+{
+    var uid = GetUid(ctx); if (uid == null) return Results.Unauthorized();
+    var currentUser = await db.Users.FindAsync(uid.Value);
+
+    var targetCompany = !string.IsNullOrWhiteSpace(company)
+        ? company.Trim()
+        : (currentUser?.Organisation ?? "").Trim();
+
+    if (string.IsNullOrWhiteSpace(targetCompany))
+    {
+        return Results.Ok(Array.Empty<string>());
+    }
+
+    var companyLower = targetCompany.ToLower();
+    var query = db.Applications
+        .Include(x => x.PersonalInfo)
+        .Include(x => x.User)
+        .Where(x => x.Status != "DRAFT" && !x.Status.EndsWith("_REJECTED"));
+
+    if (excludeAppId.HasValue)
+    {
+        query = query.Where(x => x.Id != excludeAppId.Value);
+    }
+
+    var submittedApps = await query
+        .Where(x =>
+            (x.PersonalInfo != null && x.PersonalInfo.CompanyName != null && x.PersonalInfo.CompanyName.Trim().ToLower() == companyLower) ||
+            (x.User != null && x.User.Organisation != null && x.User.Organisation.Trim().ToLower() == companyLower)
+        )
+        .Select(x => x.PersonalInfo != null ? x.PersonalInfo.CategoryOfWork : null)
+        .ToListAsync();
+
+    var categories = submittedApps
+        .Where(c => !string.IsNullOrWhiteSpace(c))
+        .Select(c => c!.Trim())
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToList();
+
+    return Results.Ok(categories);
+});
+
 api.MapDelete("/application/{appId}", async (int appId, InnovationDbContext db, IStorageService storage, HttpContext ctx, AuditService audit) =>
 {
     var uid = GetUid(ctx); if (uid == null) return Results.Unauthorized();
@@ -1163,7 +1246,9 @@ api.MapPost("/application/save/{appId}", async (int appId, HttpContext ctx, Appl
     var currentUser = await db.Users.FindAsync(uid.Value);
     var isAdmin = currentUser?.Role == "ADMIN" || currentUser?.Role == "SUPER_ADMIN";
 
-    var a = await db.Applications.Include(x => x.PersonalInfo)
+    var a = await db.Applications
+        .Include(x => x.PersonalInfo)
+        .Include(x => x.User)
         .FirstOrDefaultAsync(x => x.Id == appId && (isAdmin || x.UserId == uid.Value));
     if (a == null) return Results.NotFound();
 
@@ -1172,19 +1257,43 @@ api.MapPost("/application/save/{appId}", async (int appId, HttpContext ctx, Appl
         return Results.BadRequest(new { message = "Application has already been submitted and cannot be edited." });
     }
 
+    // Validate mobile number if provided (10 digits with optional country/trunk extension)
+    var trimmedMobile = dto.MobileNumber?.Trim();
+    if (!string.IsNullOrEmpty(trimmedMobile) && !IsValidMobileWithOptionalExtension(trimmedMobile))
+    {
+        return Results.BadRequest(new { message = "Please enter a valid 10-digit mobile number (with or without country code extension, e.g. +91 9876543210)." });
+    }
+
+    // For non-admin users, preserve pre-populated Organisation Name and Representative Name from their registered account
+    var targetUser = a.User ?? currentUser;
+    var effectiveOrgName = dto.OrganisationName?.Trim();
+    if (!isAdmin && !string.IsNullOrWhiteSpace(targetUser?.Organisation))
+    {
+        effectiveOrgName = targetUser.Organisation.Trim();
+    }
+
+    var accountRepName = targetUser != null
+        ? $"{targetUser.FirstName} {targetUser.LastName}".Trim()
+        : "";
+    var effectiveRepName = dto.RepresentativeName?.Trim();
+    if (!isAdmin && !string.IsNullOrWhiteSpace(accountRepName))
+    {
+        effectiveRepName = accountRepName;
+    }
+
     if (a.PersonalInfo == null) {
         a.PersonalInfo = new PersonalInfo { ApplicationId = appId };
         db.PersonalInfos.Add(a.PersonalInfo);
     }
-    a.PersonalInfo.CategoryOfWork = dto.AwardCategory;
-    a.PersonalInfo.CompanyName = dto.OrganisationName;
-    a.PersonalInfo.Designation = dto.Designation;
+    a.PersonalInfo.CategoryOfWork = dto.AwardCategory?.Trim();
+    a.PersonalInfo.CompanyName = effectiveOrgName;
+    a.PersonalInfo.Designation = dto.Designation?.Trim();
     a.PersonalInfo.CompanyBrief = dto.BriefDescription;
 
     var appDetail = await db.ApplicationDetails.FirstOrDefaultAsync(x => x.ApplicationId == appId);
     if (appDetail != null)
     {
-        appDetail.Category = dto.AwardCategory;
+        appDetail.Category = dto.AwardCategory?.Trim();
         appDetail.BriefStatement = dto.BriefDescription;
     }
 
@@ -1194,20 +1303,20 @@ api.MapPost("/application/save/{appId}", async (int appId, HttpContext ctx, Appl
         applicant = new ApplicantDetail { ApplicationId = appId };
         db.ApplicantDetails.Add(applicant);
     }
-    if (!string.IsNullOrWhiteSpace(dto.RepresentativeName))
+    if (!string.IsNullOrWhiteSpace(effectiveRepName))
     {
-        var parts = dto.RepresentativeName.Trim().Split(' ', 2);
+        var parts = effectiveRepName.Split(' ', 2);
         applicant.FirstName = parts[0];
         applicant.LastName = parts.Length > 1 ? parts[1] : "";
     }
-    if (!string.IsNullOrWhiteSpace(dto.EmailId)) applicant.Email = dto.EmailId;
-    if (!string.IsNullOrWhiteSpace(dto.MobileNumber)) applicant.Mobile = dto.MobileNumber;
-    if (!string.IsNullOrWhiteSpace(dto.OrganisationName)) applicant.InstituteName = dto.OrganisationName;
+    if (!string.IsNullOrWhiteSpace(dto.EmailId)) applicant.Email = dto.EmailId.Trim();
+    if (!string.IsNullOrWhiteSpace(trimmedMobile)) applicant.Mobile = trimmedMobile;
+    if (!string.IsNullOrWhiteSpace(effectiveOrgName)) applicant.InstituteName = effectiveOrgName;
     if (!string.IsNullOrWhiteSpace(dto.Gender))
     {
-        applicant.Gender = dto.Gender;
+        applicant.Gender = dto.Gender.Trim();
         var appUser = await db.Users.FindAsync(a.UserId);
-        if (appUser != null) appUser.Gender = dto.Gender;
+        if (appUser != null) appUser.Gender = dto.Gender.Trim();
     }
 
     await db.SaveChangesAsync();
@@ -1325,7 +1434,7 @@ api.MapPost("/application/submit/{appId}", async (int appId, InnovationDbContext
         var duplicateSubmission = await db.Applications
             .Include(x => x.PersonalInfo)
             .Include(x => x.User)
-            .Where(x => x.Id != appId && x.Status == "SUBMITTED")
+            .Where(x => x.Id != appId && x.Status != "DRAFT" && !x.Status.EndsWith("_REJECTED"))
             .AnyAsync(x => 
                 ((x.PersonalInfo != null && x.PersonalInfo.CompanyName != null && x.PersonalInfo.CompanyName.Trim().ToLower() == companyName.ToLower()) ||
                  (x.User != null && x.User.Organisation != null && x.User.Organisation.Trim().ToLower() == companyName.ToLower()))

@@ -6,6 +6,7 @@ import {
   getUser,
   getFileUrl,
   getMySubmissions,
+  getCompanySubmittedCategories,
   createApplication,
   deleteMyApplication
 } from '../../utils/api';
@@ -99,6 +100,27 @@ const countWords = (text) => {
   return trimmed.split(/\s+/).filter(Boolean).length;
 };
 
+// Accepts a 10-digit mobile number with optional country/trunk extension (e.g. 9876543210, +91 9876543210, 09876543210)
+const validateMobileWithOptionalExt = (mobile) => {
+  if (!mobile || typeof mobile !== 'string') return false;
+  const trimmed = mobile.trim();
+  if (!trimmed || trimmed.length > 18) return false;
+  if (!/^\+?[\d\s-]+$/.test(trimmed)) return false;
+
+  const sepMatch = trimmed.match(/^(\+\d{1,3}|91|0)[\s-]+([\d\s-]+)$/);
+  if (sepMatch) {
+    const restDigits = sepMatch[2].replace(/\D/g, '');
+    return restDigits.length === 10;
+  }
+
+  const compact = trimmed.replace(/[\s-]+/g, '');
+  if (compact.startsWith('+91')) return compact.length === 13;
+  if (compact.startsWith('+')) return /^\+\d{1,3}\d{10}$/.test(compact);
+  if (compact.startsWith('0')) return compact.length === 11;
+  if (compact.startsWith('91') && compact.length === 12) return true;
+  return /^\d{10}$/.test(compact);
+};
+
 const ApplicationForm = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -139,8 +161,14 @@ const ApplicationForm = () => {
 
   // Submissions state
   const [submissions, setSubmissions] = useState([]);
+  const [companySubmittedCategories, setCompanySubmittedCategories] = useState([]);
   const [isLoadingSubmissions, setIsLoadingSubmissions] = useState(true);
   const [isStartingNew, setIsStartingNew] = useState(false);
+  const [isUnsavedNewDraft, setIsUnsavedNewDraft] = useState(false);
+  const [lockedFields, setLockedFields] = useState({
+    organisationName: false,
+    representativeName: false,
+  });
   const [deleteModalState, setDeleteModalState] = useState({ isOpen: false, submission: null, isDeleting: false });
 
   const loggedInUser = getUser();
@@ -202,9 +230,23 @@ const ApplicationForm = () => {
         const rawCat = data.personal_info?.award_category || '';
         const matchedCategory = normalizeCategory(rawCat);
 
+        const resolvedOrg = data.personal_info?.company_name || data.user?.organisation || '';
+        const accountOrg = (data.user?.organisation || currentUser?.organisation || '').trim();
+        const accountRep = (
+          data.user
+            ? `${data.user.first_name || ''} ${data.user.last_name || ''}`.trim()
+            : `${currentUser?.first_name || ''} ${currentUser?.last_name || ''}`.trim()
+        );
+
+        setLockedFields({
+          organisationName: Boolean(accountOrg),
+          representativeName: Boolean(accountRep),
+        });
+        setIsUnsavedNewDraft(false);
+
         setFormData({
           awardCategory: matchedCategory,
-          organisationName: data.personal_info?.company_name || data.user?.organisation || '',
+          organisationName: resolvedOrg,
           representativeName: repName,
           designation: data.personal_info?.designation || '',
           gender: data.user?.gender || '',
@@ -258,8 +300,59 @@ const ApplicationForm = () => {
     init();
   }, [queryAppId, isAdmin]);
 
+  const loadCompanySubmittedCategories = async (companyName, excludeId = null) => {
+    const targetCompany = (companyName || currentUser?.organisation || '').trim();
+    if (!targetCompany) {
+      setCompanySubmittedCategories([]);
+      return [];
+    }
+    try {
+      const cats = await getCompanySubmittedCategories(targetCompany, excludeId);
+      const list = Array.isArray(cats) ? cats : [];
+      setCompanySubmittedCategories(list);
+      return list;
+    } catch (err) {
+      console.error('Failed to load company submitted categories:', err);
+      return [];
+    }
+  };
+
+  useEffect(() => {
+    const companyToCheck = formData.organisationName || currentUser?.organisation || '';
+    if (companyToCheck) {
+      loadCompanySubmittedCategories(companyToCheck, appId);
+    }
+  }, [formData.organisationName, currentUser?.organisation, appId, submissions.length]);
+
   const MAX_NOMINATIONS = 9;
   const isNominationLimitReached = submissions.length >= MAX_NOMINATIONS;
+
+  const ensureApplicationId = async () => {
+    if (appId) return appId;
+    const res = await createApplication(true);
+    if (res && res.id) {
+      setAppId(res.id);
+      return res.id;
+    }
+    throw new Error('Failed to initialize nomination form.');
+  };
+
+  const handleReturnToDashboard = async () => {
+    if (isUnsavedNewDraft && appId && appStatus === 'DRAFT' && !isAdmin) {
+      try {
+        await deleteMyApplication(appId);
+      } catch (err) {
+        console.warn('Could not clean up unsaved new draft:', err);
+      }
+      setAppId(null);
+      setIsUnsavedNewDraft(false);
+    }
+    setMessage({ type: '', text: '' });
+    setFieldErrors({});
+    await loadSubmissions();
+    setViewMode('dashboard');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const handleStartNewNomination = async () => {
     if (isNominationLimitReached) return;
@@ -267,25 +360,33 @@ const ApplicationForm = () => {
     setMessage({ type: '', text: '' });
     setFieldErrors({});
     try {
-      const res = await createApplication(true);
-      if (res && res.id) {
-        setAppId(res.id);
-        setAppStatus('DRAFT');
-        setFormData({
-          awardCategory: '',
-          organisationName: currentUser?.organisation || '',
-          representativeName: `${currentUser?.first_name || ''} ${currentUser?.last_name || ''}`.trim(),
-          designation: '',
-          gender: currentUser?.gender || '',
-          emailId: currentUser?.email || '',
-          mobileNumber: currentUser?.mobile || '',
-          briefDescription: '',
-        });
-        setDocumentFiles([]);
-        setVideoFiles([]);
-        setViewMode('form');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      }
+      const prefilledOrg = (currentUser?.organisation || '').trim();
+      const prefilledRep = `${currentUser?.first_name || ''} ${currentUser?.last_name || ''}`.trim();
+
+      // Do NOT create a DB draft row until the user explicitly saves as draft or uploads/submits
+      setAppId(null);
+      setAppStatus('DRAFT');
+      setAppSubmittedAt(null);
+      setIsUnsavedNewDraft(true);
+      setLockedFields({
+        organisationName: Boolean(prefilledOrg),
+        representativeName: Boolean(prefilledRep),
+      });
+      setFormData({
+        awardCategory: '',
+        organisationName: prefilledOrg,
+        representativeName: prefilledRep,
+        designation: '',
+        gender: currentUser?.gender || '',
+        emailId: currentUser?.email || '',
+        mobileNumber: currentUser?.mobile || '',
+        briefDescription: '',
+      });
+      setDocumentFiles([]);
+      setVideoFiles([]);
+      await loadCompanySubmittedCategories(prefilledOrg, null);
+      setViewMode('form');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       console.error('Failed to start new nomination:', err);
       setMessage({ type: 'error', text: err.message || 'Failed to initialize nomination form.' });
@@ -386,13 +487,35 @@ const ApplicationForm = () => {
     return 'status-badge-review';
   };
 
-  // Find categories user already submitted for
-  const submittedCategories = submissions
-    .filter(s => s.status === 'SUBMITTED' && s.id !== appId)
-    .map(s => (s.category || '').toLowerCase().trim());
+  // Find all categories already submitted for this member company (own submissions + company-wide)
+  const submittedCategories = Array.from(
+    new Set([
+      ...submissions
+        .filter(s => s.status && s.status !== 'DRAFT' && !s.status.endsWith('_REJECTED') && s.id !== appId)
+        .map(s => normalizeCategory(s.category || '').toLowerCase().trim())
+        .filter(Boolean),
+      ...companySubmittedCategories
+        .map(c => normalizeCategory(c || '').toLowerCase().trim())
+        .filter(Boolean),
+    ])
+  );
 
   const handleChange = (e) => {
     const { name, value } = e.target;
+    if (name === 'mobileNumber') {
+      let cleaned = value.replace(/[^\d+\s-]/g, '');
+      if (cleaned.includes('+')) {
+        const startsWithPlus = cleaned.startsWith('+');
+        cleaned = (startsWithPlus ? '+' : '') + cleaned.replace(/\+/g, '');
+      }
+      cleaned = cleaned.slice(0, 16);
+      setFormData(prev => ({ ...prev, mobileNumber: cleaned }));
+      if (fieldErrors.mobileNumber) {
+        setFieldErrors(prev => ({ ...prev, mobileNumber: '' }));
+      }
+      return;
+    }
+
     setFormData(prev => ({ ...prev, [name]: value }));
     if (fieldErrors[name]) {
       setFieldErrors(prev => ({ ...prev, [name]: '' }));
@@ -404,30 +527,54 @@ const ApplicationForm = () => {
     navigate('/login');
   };
 
-  const saveApplicationData = async () => {
-    if (!appId || isReadOnly) return false;
-    const res = await fetch(`${BASE_URL}/application/save/${appId}`, {
+  const saveApplicationData = async (targetIdOverride = null) => {
+    const effectiveId = targetIdOverride || appId;
+    if (!effectiveId || isReadOnly) return { ok: false, message: 'Unable to save application.' };
+    const res = await fetch(`${BASE_URL}/application/save/${effectiveId}`, {
       method: 'POST',
       headers: getHeaders(),
       body: JSON.stringify(formData),
     });
-    return res.ok;
+    if (res.ok) {
+      return { ok: true };
+    }
+    const errBody = await res.json().catch(() => ({}));
+    return { ok: false, message: errBody.message || 'Failed to save application. Please check your details and try again.' };
   };
 
   const handleSaveDraft = async () => {
-    if (!appId) return;
-    setIsSavingDraft(true);
     setMessage({ type: '', text: '' });
+
+    // Validate mobile number if entered
+    if (formData.mobileNumber?.trim() && !validateMobileWithOptionalExt(formData.mobileNumber)) {
+      setFieldErrors(prev => ({
+        ...prev,
+        mobileNumber: 'Please enter a valid 10-digit mobile number (with or without extension, e.g. +91 9876543210).'
+      }));
+      setMessage({ type: 'error', text: 'Please enter a valid 10-digit mobile number before saving.' });
+      return;
+    }
+
+    setIsSavingDraft(true);
     try {
-      const ok = await saveApplicationData();
-      if (ok) {
-        setMessage({ type: 'success', text: 'Application saved as draft successfully!' });
+      const targetId = await ensureApplicationId();
+      const result = await saveApplicationData(targetId);
+      if (result.ok) {
+        setIsUnsavedNewDraft(false);
+        if (isAdmin) {
+          setMessage({ type: 'success', text: 'Application changes saved successfully!' });
+        } else {
+          await loadSubmissions();
+          setMessage({ type: 'success', text: 'Application saved as draft successfully!' });
+          setViewMode('dashboard');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
       } else {
-        setMessage({ type: 'error', text: 'Failed to save draft. Please try again.' });
+        setMessage({ type: 'error', text: result.message || 'Failed to save draft. Please try again.' });
       }
     } catch (err) {
       console.error(err);
-      setMessage({ type: 'error', text: 'Error connecting to server.' });
+      setMessage({ type: 'error', text: err.message || 'Error connecting to server.' });
     } finally {
       setIsSavingDraft(false);
     }
@@ -440,6 +587,8 @@ const ApplicationForm = () => {
     const errors = {};
     if (!formData.awardCategory) {
       errors.awardCategory = 'Please select an Award Category.';
+    } else if (submittedCategories.includes(normalizeCategory(formData.awardCategory).toLowerCase().trim())) {
+      errors.awardCategory = `An application has already been submitted for your member company in '${formData.awardCategory}'. Please choose a different category.`;
     }
     if (!formData.organisationName?.trim()) {
       errors.organisationName = 'Please enter Organisation Name.';
@@ -463,11 +612,8 @@ const ApplicationForm = () => {
     }
     if (!formData.mobileNumber?.trim()) {
       errors.mobileNumber = 'Please enter Mobile Number.';
-    } else {
-      const cleanPhone = formData.mobileNumber.replace(/[^0-9]/g, '');
-      if (cleanPhone.length < 10) {
-        errors.mobileNumber = 'Please enter a valid 10-digit mobile number.';
-      }
+    } else if (!validateMobileWithOptionalExt(formData.mobileNumber)) {
+      errors.mobileNumber = 'Please enter a valid 10-digit mobile number (with or without extension, e.g. +91 9876543210).';
     }
     const descWords = countWords(formData.briefDescription);
     if (!formData.briefDescription?.trim()) {
@@ -504,12 +650,18 @@ const ApplicationForm = () => {
     setIsSavingDraft(true);
 
     try {
-      await saveApplicationData();
+      const targetId = await ensureApplicationId();
+      const result = await saveApplicationData(targetId);
+      if (!result.ok) {
+        setMessage({ type: 'error', text: result.message || 'Please check your form details and try again.' });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
       setViewMode('preview');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       console.error('Error saving before preview:', err);
-      setViewMode('preview');
+      setMessage({ type: 'error', text: err.message || 'Error saving application. Please try again.' });
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
       setIsSavingDraft(false);
@@ -518,22 +670,39 @@ const ApplicationForm = () => {
 
   // Save & Exit handler from preview
   const handleSaveAndExit = async () => {
-    if (!appId) return;
-    setIsSavingAndExiting(true);
     setMessage({ type: '', text: '' });
+
+    if (formData.mobileNumber?.trim() && !validateMobileWithOptionalExt(formData.mobileNumber)) {
+      setMessage({ type: 'error', text: 'Please enter a valid 10-digit mobile number (with or without extension, e.g. +91 9876543210).' });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    setIsSavingAndExiting(true);
     try {
-      const ok = await saveApplicationData();
-      if (ok) {
-        setMessage({ type: 'success', text: 'Application saved successfully. Exiting...' });
-        setTimeout(() => {
-          navigate(isAdmin ? '/admin' : '/');
-        }, 1200);
+      const targetId = await ensureApplicationId();
+      const result = await saveApplicationData(targetId);
+      if (result.ok) {
+        setIsUnsavedNewDraft(false);
+        if (isAdmin) {
+          setMessage({ type: 'success', text: 'Application saved successfully. Exiting...' });
+          setTimeout(() => {
+            navigate('/admin');
+          }, 800);
+        } else {
+          await loadSubmissions();
+          setMessage({ type: 'success', text: 'Application saved as draft successfully!' });
+          setViewMode('dashboard');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
       } else {
-        setMessage({ type: 'error', text: 'Failed to save application.' });
+        setMessage({ type: 'error', text: result.message || 'Failed to save application.' });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     } catch (err) {
       console.error(err);
-      setMessage({ type: 'error', text: 'Error connecting to server.' });
+      setMessage({ type: 'error', text: err.message || 'Error connecting to server.' });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
       setIsSavingAndExiting(false);
     }
@@ -541,29 +710,38 @@ const ApplicationForm = () => {
 
   // Final submit & exit handler
   const handleSubmitAndExit = async () => {
-    if (!appId || isReadOnly) return;
+    if (isReadOnly) return;
 
     setIsSubmitting(true);
     setMessage({ type: '', text: '' });
 
     try {
       // Ensure latest data is saved first
-      await saveApplicationData();
+      const targetId = await ensureApplicationId();
+      const saveResult = await saveApplicationData(targetId);
+      if (!saveResult.ok) {
+        setMessage({ type: 'error', text: saveResult.message || 'Failed to save application before submission.' });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
 
       // Submit application
-        const res = await fetch(`${BASE_URL}/application/submit/${appId}`, {
-          method: 'POST',
-          headers: getHeaders(),
-        });
+      const res = await fetch(`${BASE_URL}/application/submit/${targetId}`, {
+        method: 'POST',
+        headers: getHeaders(),
+      });
 
-        if (res.ok) {
-          setAppStatus('SUBMITTED');
-          setAppSubmittedAt(new Date().toISOString());
-          await loadSubmissions();
-          setShowSubmitModal(true);
-        } else {
-        const data = await res.json();
+      if (res.ok) {
+        setIsUnsavedNewDraft(false);
+        setAppStatus('SUBMITTED');
+        setAppSubmittedAt(new Date().toISOString());
+        await loadSubmissions();
+        await loadCompanySubmittedCategories(formData.organisationName, targetId);
+        setShowSubmitModal(true);
+      } else {
+        const data = await res.json().catch(() => ({}));
         setMessage({ type: 'error', text: data.message || 'Failed to submit application.' });
+        await loadCompanySubmittedCategories(formData.organisationName, targetId);
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     } catch (err) {
@@ -610,7 +788,7 @@ const ApplicationForm = () => {
   };
 
   const handleFileUpload = async (section, files) => {
-    if (!appId || !files || files.length === 0 || isReadOnly) return;
+    if (!files || files.length === 0 || isReadOnly) return;
 
     const errorKey = section === 'document' ? 'documentFiles' : 'videoFiles';
     setFieldErrors(prev => ({ ...prev, [errorKey]: '' }));
@@ -680,7 +858,8 @@ const ApplicationForm = () => {
     fd.append('files', file);
 
     try {
-      const res = await fetch(`${BASE_URL}/application/upload/${appId}/${section}`, {
+      const targetId = await ensureApplicationId();
+      const res = await fetch(`${BASE_URL}/application/upload/${targetId}/${section}`, {
         method: 'POST',
         headers: getHeaders(false),
         body: fd,
@@ -758,10 +937,7 @@ const ApplicationForm = () => {
             {!isAdmin && viewMode !== 'dashboard' && (
               <button
                 type="button"
-                onClick={() => {
-                  loadSubmissions();
-                  setViewMode('dashboard');
-                }}
+                onClick={handleReturnToDashboard}
                 className="btn-header-pill btn-dashboard-nav"
               >
                 <List size={15} />
@@ -928,10 +1104,7 @@ const ApplicationForm = () => {
               <button
                 type="button"
                 className="btn-back-to-dashboard"
-                onClick={() => {
-                  loadSubmissions();
-                  setViewMode('dashboard');
-                }}
+                onClick={handleReturnToDashboard}
               >
                 <ArrowLeft size={16} />
                 <span>Back to My Submissions</span>
@@ -1060,14 +1233,9 @@ const ApplicationForm = () => {
 
               {/* Brief Description */}
               <div className="preview-desc-section">
-                <div className="label-with-counter">
-                  <label className="preview-desc-label">
-                    Brief Description <span className="required">*</span>
-                  </label>
-                  <span className="word-counter-badge">
-                    {countWords(formData.briefDescription)} / 500 words
-                  </span>
-                </div>
+                <label className="preview-desc-label">
+                  Brief Description <span className="required">*</span>
+                </label>
                 <div className="preview-desc-content">
                   {formData.briefDescription || 'No description provided.'}
                 </div>
@@ -1227,7 +1395,7 @@ const ApplicationForm = () => {
                     <div className="dropdown-options-menu">
                       {AWARD_CATEGORIES.map((cat, idx) => {
                         const isSelected = formData.awardCategory === cat;
-                        const isAlreadySubmitted = submittedCategories.includes(cat.toLowerCase().trim());
+                        const isAlreadySubmitted = submittedCategories.includes(normalizeCategory(cat).toLowerCase().trim());
                         return (
                           <div
                             key={idx}
@@ -1274,7 +1442,8 @@ const ApplicationForm = () => {
                     placeholder="enter your registered organisation name"
                     value={formData.organisationName}
                     onChange={handleChange}
-                    disabled={isReadOnly}
+                    disabled={isReadOnly || (!isAdmin && lockedFields.organisationName)}
+                    title={!isAdmin && lockedFields.organisationName ? 'Pre-populated from your registered account' : undefined}
                     className={fieldErrors.organisationName ? 'input-error' : ''}
                   />
                   {fieldErrors.organisationName && (
@@ -1295,7 +1464,8 @@ const ApplicationForm = () => {
                     placeholder="enter representative name"
                     value={formData.representativeName}
                     onChange={handleChange}
-                    disabled={isReadOnly}
+                    disabled={isReadOnly || (!isAdmin && lockedFields.representativeName)}
+                    title={!isAdmin && lockedFields.representativeName ? 'Pre-populated from your registered account' : undefined}
                     className={fieldErrors.representativeName ? 'input-error' : ''}
                   />
                   {fieldErrors.representativeName && (
@@ -1408,9 +1578,10 @@ const ApplicationForm = () => {
                     Mobile Number <span className="required">*</span>
                   </label>
                   <input
-                    type="text"
+                    type="tel"
                     name="mobileNumber"
                     placeholder="+91 00000 00000"
+                    maxLength={16}
                     value={formData.mobileNumber}
                     onChange={handleChange}
                     disabled={isReadOnly && !isAdmin}
