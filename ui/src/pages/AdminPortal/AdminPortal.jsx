@@ -37,6 +37,7 @@ import {
   exportSubmissionsDossierWord,
   exportSingleApplicationDossierWord
 } from '../../utils/wordExport';
+import { fetchAndDownloadApplicationZip } from '../../utils/applicationDownload';
 import { LogOut, Download, Filter, Eye, EyeOff, Pencil, X, ChevronDown, Plus, Upload, Trash2, ChevronLeft, ChevronRight, FileText } from 'lucide-react';
 import oppiLogo from '../../assets/OPPI-logo-black.png';
 import prabhatImg from '../../assets/Prabhat.png';
@@ -981,6 +982,23 @@ const AdminPortal = () => {
   };
 
   const [downloadingExcel, setDownloadingExcel] = useState(false);
+  const [downloadingAppId, setDownloadingAppId] = useState(null);
+
+  const handleDownloadApplicationZip = async (appId) => {
+    if (!appId) return;
+    setDownloadingAppId(appId);
+    setError('');
+    try {
+      await fetchAndDownloadApplicationZip(appId, { isReviewer: true });
+      setSuccess(`Application #${String(appId).padStart(2, '0')} ZIP downloaded successfully.`);
+      setTimeout(() => setSuccess(''), 3500);
+    } catch (err) {
+      console.error('Failed to download application ZIP:', err);
+      setError(err.message || 'Failed to download application ZIP.');
+    } finally {
+      setDownloadingAppId(null);
+    }
+  };
 
   const handleExportExcel = async (type) => {
     setShowExcelDropdown(false);
@@ -1757,6 +1775,16 @@ const AdminPortal = () => {
                               </button>
                               <button className="action-btn-pill-edit" onClick={() => navigate(`/application?appId=${app.id}`)}>
                                 Edit
+                              </button>
+                              <button
+                                type="button"
+                                className="action-btn-pill-download"
+                                onClick={() => handleDownloadApplicationZip(app.id)}
+                                disabled={downloadingAppId === app.id}
+                                title="Download application form details & uploaded files (ZIP)"
+                              >
+                                <Download size={12} />
+                                <span>{downloadingAppId === app.id ? '...' : 'Download'}</span>
                               </button>
                               <button
                                 className="action-btn-trash"

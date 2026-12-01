@@ -1468,6 +1468,31 @@
   color: #0f172a;
 }
 
+.action-btn-pill-download {
+  background: #e0f2fe;
+  border: 1px solid #0284c7;
+  color: #0369a1;
+  padding: 3px 10px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.action-btn-pill-download:hover:not(:disabled) {
+  background: #0284c7;
+  color: #ffffff;
+}
+
+.action-btn-pill-download:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
 .action-btn-trash {
   background: #fef2f2;
   border: 1px solid #fee2e2;

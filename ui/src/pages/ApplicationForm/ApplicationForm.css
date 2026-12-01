@@ -1446,6 +1446,35 @@
   transform: translateY(-1px);
 }
 
+.btn-table-download {
+  background: #eafbf1;
+  color: #15803d;
+  border: 1px solid #86efac;
+  padding: 0.42rem 0.8rem;
+  border-radius: 6px;
+  font-weight: 600;
+  font-size: 0.82rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  white-space: nowrap;
+  transition: all 0.2s ease;
+}
+
+.btn-table-download:hover:not(:disabled) {
+  background: #16a34a;
+  border-color: #16a34a;
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+.btn-table-download:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
 .btn-table-delete {
   background: transparent;
   border: none;

@@ -31,7 +31,7 @@ import {
   FileEdit,
   Loader2
 } from 'lucide-react';
-import JSZip from 'jszip';
+import { downloadApplicationZip, fetchAndDownloadApplicationZip } from '../../utils/applicationDownload';
 import oppiLogo from '../../assets/Oppi-logo.png';
 import exactFigmaBg from '../../assets/form-bg.jpg';
 import Footer from '../../components/Footer/Footer';
@@ -128,6 +128,8 @@ const ApplicationForm = () => {
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [isSavingAndExiting, setIsSavingAndExiting] = useState(false);
   const [isDownloadingZip, setIsDownloadingZip] = useState(false);
+  const [downloadingSubId, setDownloadingSubId] = useState(null);
+  const [appSubmittedAt, setAppSubmittedAt] = useState(null);
   const [message, setMessage] = useState({ type: '', text: '' });
   const [fieldErrors, setFieldErrors] = useState({});
   const [appStatus, setAppStatus] = useState('DRAFT');
@@ -188,6 +190,7 @@ const ApplicationForm = () => {
         setAppId(data.id);
         const currentStatus = data.status || 'DRAFT';
         setAppStatus(currentStatus);
+        setAppSubmittedAt(data.submitted_at || data.submittedAt || null);
 
         if (data.user && !targetId) {
           setCurrentUser(data.user);
@@ -555,6 +558,7 @@ const ApplicationForm = () => {
 
         if (res.ok) {
           setAppStatus('SUBMITTED');
+          setAppSubmittedAt(new Date().toISOString());
           await loadSubmissions();
           setShowSubmitModal(true);
         } else {
@@ -571,117 +575,37 @@ const ApplicationForm = () => {
     }
   };
 
-  // Download Application Form (ZIP)
+  // Download currently open Application Form (ZIP with details + documents + videos)
   const handleDownloadZip = async () => {
     setIsDownloadingZip(true);
     try {
-      const zip = new JSZip();
-
-      // Formatted application summary HTML
-      const summaryHtml = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <title>OPPI Annual Awards - Application Dossier</title>
-  <style>
-    body { font-family: 'Segoe UI', Arial, sans-serif; color: #1e293b; margin: 40px; line-height: 1.6; }
-    .header { border-bottom: 3px solid #009be3; padding-bottom: 12px; margin-bottom: 24px; }
-    h1 { color: #009be3; font-size: 24px; margin: 0 0 6px 0; }
-    .subtitle { color: #64748b; font-size: 14px; margin: 0; }
-    .section-box { border: 1px solid #cbd5e1; border-radius: 8px; padding: 20px; margin-bottom: 24px; }
-    .section-title { font-size: 16px; font-weight: bold; color: #0f172a; margin-bottom: 12px; }
-    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-    th, td { border: 1px solid #cbd5e1; padding: 10px 14px; text-align: left; font-size: 13.5px; }
-    th { background: #f8fafc; color: #0f172a; width: 32%; }
-    td { color: #334155; }
-    .desc-content { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 14px; white-space: pre-wrap; font-size: 13.5px; color: #334155; margin-top: 8px; }
-    .footer { font-size: 12px; color: #94a3b8; margin-top: 30px; border-top: 1px solid #e2e8f0; padding-top: 10px; }
-  </style>
-</head>
-<body>
-  <div class="header">
-    <h1>Organisation of Pharmaceutical Producers of India (OPPI)</h1>
-    <p class="subtitle">OPPI Annual Awards Nomination Dossier • Application #${appId || ''}</p>
-  </div>
-
-  <div class="section-box">
-    <div class="section-title">Nomination Information</div>
-    <table>
-      <tr><th>Award Category</th><td><strong>${formData.awardCategory || '—'}</strong></td></tr>
-      <tr><th>Organisation Name</th><td>${formData.organisationName || '—'}</td></tr>
-      <tr><th>Representative Name</th><td>${formData.representativeName || '—'}</td></tr>
-      <tr><th>Designation</th><td>${formData.designation || '—'}</td></tr>
-      <tr><th>Gender</th><td>${formData.gender || '—'}</td></tr>
-      <tr><th>Email Id</th><td>${formData.emailId || '—'}</td></tr>
-      <tr><th>Mobile number</th><td>${formData.mobileNumber || '—'}</td></tr>
-      <tr><th>Application Status</th><td><strong>${appStatus || 'DRAFT'}</strong></td></tr>
-    </table>
-  </div>
-
-  <div class="section-box">
-    <div class="section-title">Brief Description</div>
-    <div class="desc-content">${formData.briefDescription || 'No description provided.'}</div>
-  </div>
-
-  <div class="section-box">
-    <div class="section-title">Attached Supporting Files</div>
-    <table>
-      <thead>
-        <tr><th>Type</th><th>File Name</th></tr>
-      </thead>
-      <tbody>
-        ${documentFiles.map(d => `<tr><td>Document</td><td>${d.FileName || d.fileName || 'document.pdf'}</td></tr>`).join('')}
-        ${videoFiles.map(v => `<tr><td>Video</td><td>${v.FileName || v.fileName || 'video.mp4'}</td></tr>`).join('')}
-        ${documentFiles.length === 0 && videoFiles.length === 0 ? '<tr><td colspan="2">No files attached</td></tr>' : ''}
-      </tbody>
-    </table>
-  </div>
-
-  <div class="footer">
-    Generated on ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST • OPPI Annual Awards
-  </div>
-</body>
-</html>`;
-
-      zip.file("Application_Summary.html", summaryHtml);
-
-      // Download and bundle attached documents and videos
-      const allFiles = [
-        ...documentFiles.map(f => ({ ...f, folder: 'Documents' })),
-        ...videoFiles.map(f => ({ ...f, folder: 'Videos' }))
-      ];
-
-      for (const file of allFiles) {
-        const fUrl = getFileUrl(file.FilePath || file.filePath);
-        const fName = file.FileName || file.fileName || `file_${file.Id || '1'}`;
-        if (fUrl) {
-          try {
-            const resp = await fetch(fUrl);
-            if (resp.ok) {
-              const blob = await resp.blob();
-              zip.file(`${file.folder}/${fName}`, blob);
-            }
-          } catch (err) {
-            console.warn(`Could not add ${fName} to zip:`, err);
-          }
-        }
-      }
-
-      const content = await zip.generateAsync({ type: 'blob' });
-      const url = URL.createObjectURL(content);
-      const a = document.createElement('a');
-      a.href = url;
-      const safeOrg = (formData.organisationName || 'OPPI_Nomination').replace(/[^a-zA-Z0-9_-]/g, '_');
-      a.download = `OPPI_Application_${safeOrg}_App${appId || ''}.zip`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      await downloadApplicationZip({
+        appId,
+        status: appStatus,
+        submittedAt: appSubmittedAt,
+        ...formData,
+        documentFiles,
+        videoFiles
+      });
     } catch (err) {
       console.error('ZIP generation failed:', err);
       alert('Could not download ZIP. Please try again.');
     } finally {
       setIsDownloadingZip(false);
+    }
+  };
+
+  // Download any individual submission row directly from My Submissions table
+  const handleDownloadSubmissionRow = async (subId) => {
+    if (!subId) return;
+    setDownloadingSubId(subId);
+    try {
+      await fetchAndDownloadApplicationZip(subId, { isReviewer: isAdmin });
+    } catch (err) {
+      console.error('Submission ZIP download failed:', err);
+      alert(err.message || 'Could not download application ZIP. Please try again.');
+    } finally {
+      setDownloadingSubId(null);
     }
   };
 
@@ -931,12 +855,12 @@ const ApplicationForm = () => {
                   <table className="submissions-table">
                     <thead>
                       <tr>
-                        <th style={{ width: '15%' }}>Submission ID</th>
-                        <th style={{ width: '22%' }}>Nominee Name</th>
-                        <th style={{ width: '28%' }}>Category</th>
-                        <th style={{ width: '13%' }}>Status</th>
+                        <th style={{ width: '13%' }}>Submission ID</th>
+                        <th style={{ width: '20%' }}>Nominee Name</th>
+                        <th style={{ width: '25%' }}>Category</th>
+                        <th style={{ width: '12%' }}>Status</th>
                         <th style={{ width: '12%' }}>Submitted On</th>
-                        <th style={{ width: '10%' }}>Action</th>
+                        <th style={{ width: '18%' }}>Action</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -962,7 +886,22 @@ const ApplicationForm = () => {
                                 >
                                   {isSubSubmitted ? 'View' : 'Edit'}
                                 </button>
-                                {!isSubSubmitted && (
+                                {isSubSubmitted ? (
+                                  <button
+                                    type="button"
+                                    className="btn-table-download"
+                                    onClick={() => handleDownloadSubmissionRow(sub.id)}
+                                    disabled={downloadingSubId === sub.id}
+                                    title="Download application form details & uploaded files (ZIP)"
+                                  >
+                                    {downloadingSubId === sub.id ? (
+                                      <Loader2 size={14} className="animate-spin" />
+                                    ) : (
+                                      <Download size={14} />
+                                    )}
+                                    <span>{downloadingSubId === sub.id ? 'Downloading...' : 'Download'}</span>
+                                  </button>
+                                ) : (
                                   <button
                                     type="button"
                                     className="btn-table-delete"
@@ -1058,15 +997,16 @@ const ApplicationForm = () => {
                     : 'This is just the preview of your application. Check for any errors as you can not make changes after “Submit”'}
                 </p>
               </div>
-              {/* <button
+              <button
                 type="button"
                 className="btn-download-zip"
                 onClick={handleDownloadZip}
                 disabled={isDownloadingZip}
+                title="Download application form details, brief description, uploaded documents and videos"
               >
-                <Download size={16} />
-                <span>{isDownloadingZip ? 'DOWNLOADING...' : 'DOWNLOAD APPLICATION FORM(ZIP)'}</span>
-              </button> */}
+                {isDownloadingZip ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
+                <span>{isDownloadingZip ? 'DOWNLOADING...' : 'DOWNLOAD FORM (ZIP)'}</span>
+              </button>
             </div>
 
             {message.text && (

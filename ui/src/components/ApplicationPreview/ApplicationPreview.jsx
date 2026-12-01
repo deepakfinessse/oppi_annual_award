@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { getScientistApplication, getApplicationReview, getFileUrl } from '../../utils/api';
-import { exportSingleApplicationDossierWord } from '../../utils/wordExport';
-import { FileText, Video, Download, CheckCircle, ExternalLink } from 'lucide-react';
+import { downloadApplicationZip } from '../../utils/applicationDownload';
+import { FileText, Video, Download, CheckCircle, ExternalLink, Loader2 } from 'lucide-react';
 import './ApplicationPreview.css';
 
 const isImageFile = (fileNameOrPath) => {
@@ -14,6 +14,20 @@ const ApplicationPreview = ({ appId }) => {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [downloadingZip, setDownloadingZip] = useState(false);
+
+  const handleDownloadFormZip = async () => {
+    if (!data) return;
+    setDownloadingZip(true);
+    try {
+      await downloadApplicationZip(data);
+    } catch (err) {
+      console.error('Failed to download application ZIP:', err);
+      alert('Failed to download application ZIP. Please try again.');
+    } finally {
+      setDownloadingZip(false);
+    }
+  };
 
   useEffect(() => {
     if (!appId) return;
@@ -76,17 +90,21 @@ const ApplicationPreview = ({ appId }) => {
 
   return (
     <div className="app-preview-container">
-      {/* <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '10px' }}>
-        <h3 className="preview-app-title" style={{ margin: 0 }}>Application ID: #{appId ? String(appId).padStart(2, '0') : ''}</h3>
+      <div className="preview-top-bar">
+        <h3 className="preview-app-title" style={{ margin: 0, borderBottom: 'none', paddingBottom: 0 }}>
+          Application ID: #{appId ? String(appId).padStart(2, '0') : ''}
+        </h3>
         <button
-          className="btn-card-action download-btn"
-          style={{ padding: '6px 14px', fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-          onClick={() => exportSingleApplicationDossierWord(data)}
+          type="button"
+          className="preview-download-zip-btn"
+          onClick={handleDownloadFormZip}
+          disabled={downloadingZip}
+          title="Download applicant details, brief description, uploaded documents and videos (ZIP)"
         >
-          <FileText size={15} />
-          <span>Export Word Dossier</span>
+          {downloadingZip ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
+          <span>{downloadingZip ? 'Preparing ZIP...' : 'Download Form (ZIP)'}</span>
         </button>
-      </div> */}
+      </div>
 
       {/* SECTION 1 - NOMINATION & COMPANY DETAILS */}
       <div className="preview-section-card">
