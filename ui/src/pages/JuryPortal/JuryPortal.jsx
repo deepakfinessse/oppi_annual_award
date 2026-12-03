@@ -176,7 +176,7 @@ const JuryPortal = () => {
   const handleDownloadExcel = async () => {
     setDownloadingExcel(true);
     try {
-      await exportJuryPortalExcel(displayedApps, activeTab, getCategoryShortName);
+      await exportJuryPortalExcel(displayedApps, activeTab, getCategoryShortName, selectedCategoryFilter);
       setSuccessMsg(`Jury applications Excel sheet downloaded successfully.`);
       setTimeout(() => setSuccessMsg(''), 3500);
     } catch (err) {

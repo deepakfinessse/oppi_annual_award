@@ -361,48 +361,40 @@ export const exportJuryApplicationsExcel = async (apps = [], type = 'SCORED', us
 };
 
 /**
- * Export Jury Portal Applications matching exact Jury Dashboard Table columns & status
+ * Export Jury Portal Applications matching exact Jury Dashboard Table columns & values
+ * filtered by active status tab (All / Pending / Completed) and selected category.
  */
-export const exportJuryPortalExcel = async (apps = [], activeTab = 'ALL', categoryFormatter = null) => {
+export const exportJuryPortalExcel = async (
+  apps = [],
+  activeTab = 'ALL',
+  categoryFormatter = null,
+  selectedCategory = 'ALL'
+) => {
   const workbook = new ExcelJS.Workbook();
   const tabLabel = activeTab === 'PENDING' ? 'Pending' : activeTab === 'COMPLETED' ? 'Completed' : 'All';
-  const title = `OPPI Annual Awards — Jury Evaluation Report (${tabLabel} Applications)`;
+  const catLabel = selectedCategory && selectedCategory !== 'ALL' ? selectedCategory : 'All Categories';
+  const title = `OPPI Annual Awards — Jury Applications (${tabLabel} | ${catLabel})`;
   const worksheet = workbook.addWorksheet(`Jury ${tabLabel} Apps`);
 
   const headers = [
-    { header: 'App ID', key: 'appId', width: 12, align: 'center', numFmt: '@' },
+    { header: 'App ID', key: 'appId', width: 14, align: 'center', numFmt: '@' },
     { header: 'Applicant Name', key: 'applicantName', width: 26 },
     { header: 'Company', key: 'company', width: 30 },
-    { header: 'Category', key: 'category', width: 36 },
+    { header: 'Category', key: 'category', width: 40 },
     { header: 'Status', key: 'status', width: 16, align: 'center' },
-    { header: 'Score', key: 'score', width: 14, align: 'center' },
-    { header: 'Remarks', key: 'remarks', width: 38 }
+    { header: 'Score', key: 'score', width: 14, align: 'center' }
   ];
 
   const rows = apps.map((app) => {
     const isScored = Boolean(app.review && !app.review.isDraft);
     const scoreVal = isScored
-      ? (app.review.weightedScore ?? Math.round(
+      ? (app.review.weightedScore || Math.round(
           (app.review.innovationIpScore || 0) +
           (app.review.teamStrengthScore || 0) +
           (app.review.businessPlanScore || 0) +
           (app.review.impactScore || 0)
         ))
-      : '—';
-
-    let remarksText = '—';
-    if (app.review?.comments) {
-      try {
-        if (String(app.review.comments).trim().startsWith('{')) {
-          const parsed = JSON.parse(app.review.comments);
-          remarksText = parsed.remarks?.trim() || '—';
-        } else {
-          remarksText = String(app.review.comments).trim() || '—';
-        }
-      } catch {
-        remarksText = String(app.review.comments).trim() || '—';
-      }
-    }
+      : '-';
 
     const displayCategory = categoryFormatter
       ? (categoryFormatter(app.category) || app.category || '—')
@@ -414,15 +406,17 @@ export const exportJuryPortalExcel = async (apps = [], activeTab = 'ALL', catego
       company: app.company || app.institute_name || '—',
       category: displayCategory,
       status: isScored ? 'Completed' : 'Pending',
-      score: scoreVal,
-      remarks: remarksText
+      score: scoreVal
     };
   });
 
   applyExcelStyling(worksheet, title, headers, rows);
 
   const dateStr = new Date().toISOString().split('T')[0];
-  const fileName = `OPPI_Jury_${tabLabel}_Applications_${dateStr}.xlsx`;
+  const safeCatPart = selectedCategory && selectedCategory !== 'ALL'
+    ? `_${selectedCategory.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 35)}`
+    : '';
+  const fileName = `Jury_${tabLabel.toUpperCase()}${safeCatPart}_Applications_${dateStr}.xlsx`;
   await downloadWorkbook(workbook, fileName);
 };
 
