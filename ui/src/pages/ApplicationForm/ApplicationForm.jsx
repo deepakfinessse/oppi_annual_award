@@ -158,6 +158,8 @@ const ApplicationForm = () => {
   const [viewMode, setViewMode] = useState('dashboard'); // 'dashboard' | 'form' | 'preview'
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [showConfirmSubmitModal, setShowConfirmSubmitModal] = useState(false);
+  const [videoModalFile, setVideoModalFile] = useState(null);
+  const [videoPlayError, setVideoPlayError] = useState(false);
 
   // Submissions state
   const [submissions, setSubmissions] = useState([]);
@@ -753,6 +755,35 @@ const ApplicationForm = () => {
     }
   };
 
+  const handleDownloadAttachedFile = async (file, fallbackName = 'attachment') => {
+    const fUrl = getFileUrl(file?.FilePath || file?.filePath);
+    const fName = file?.FileName || file?.fileName || fallbackName;
+    if (!fUrl) return;
+    try {
+      const resp = await fetch(fUrl);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = fName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(blobUrl);
+    } catch (err) {
+      console.warn('Direct blob download failed, falling back to link download:', err);
+      const a = document.createElement('a');
+      a.href = fUrl;
+      a.download = fName;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
+  };
+
   // Download currently open Application Form (ZIP with details + documents + videos)
   const handleDownloadZip = async () => {
     setIsDownloadingZip(true);
@@ -1256,13 +1287,24 @@ const ApplicationForm = () => {
                         <span className="preview-file-name" title={file.FileName || file.fileName}>
                           {file.FileName || file.fileName || 'document.pdf'}
                         </span>
-                        <button
-                          type="button"
-                          className="btn-view-file"
-                          onClick={() => window.open(getFileUrl(file.FilePath || file.filePath), '_blank')}
-                        >
-                          View File
-                        </button>
+                        <div className="preview-file-actions">
+                          <button
+                            type="button"
+                            className="btn-view-file"
+                            onClick={() => window.open(getFileUrl(file.FilePath || file.filePath), '_blank', 'noopener,noreferrer')}
+                          >
+                            View File
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-download-file"
+                            onClick={() => handleDownloadAttachedFile(file, 'document.pdf')}
+                            title="Download Document"
+                          >
+                            <Download size={14} />
+                            <span>Download</span>
+                          </button>
+                        </div>
                       </div>
                     ))}
                     {videoFiles.map((file, idx) => (
@@ -1271,13 +1313,27 @@ const ApplicationForm = () => {
                         <span className="preview-file-name" title={file.FileName || file.fileName}>
                           {file.FileName || file.fileName || 'video.mp4'}
                         </span>
-                        <button
-                          type="button"
-                          className="btn-view-file"
-                          onClick={() => window.open(getFileUrl(file.FilePath || file.filePath), '_blank')}
-                        >
-                          View File
-                        </button>
+                        <div className="preview-file-actions">
+                          <button
+                            type="button"
+                            className="btn-view-file"
+                            onClick={() => {
+                              setVideoPlayError(false);
+                              setVideoModalFile(file);
+                            }}
+                          >
+                            Play Video
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-download-file"
+                            onClick={() => handleDownloadAttachedFile(file, 'video.mp4')}
+                            title="Download Video"
+                          >
+                            <Download size={14} />
+                            <span>Download</span>
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </>
@@ -1871,8 +1927,28 @@ const ApplicationForm = () => {
 
       {/* Final Submission Confirmation Modal */}
       {showConfirmSubmitModal && (
-        <div className="submission-modal-backdrop">
-          <div className="submission-modal-box confirm-submit-modal-box" role="dialog" aria-modal="true" aria-labelledby="confirm-submit-title">
+        <div
+          className="submission-modal-backdrop"
+          onClick={() => !isSubmitting && setShowConfirmSubmitModal(false)}
+        >
+          <div
+            className="submission-modal-box confirm-submit-modal-box"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="confirm-submit-title"
+            style={{ position: 'relative' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="confirm-modal-close-x"
+              onClick={() => setShowConfirmSubmitModal(false)}
+              disabled={isSubmitting}
+              aria-label="Close confirmation dialog"
+              title="Close"
+            >
+              <X size={20} />
+            </button>
             <div className="submission-modal-icon confirm-warning-badge">
               <AlertCircle size={46} color="#d97706" />
             </div>
@@ -1889,14 +1965,11 @@ const ApplicationForm = () => {
             <div className="submission-modal-actions">
               <button
                 type="button"
-                className="btn-modal-download"
-                onClick={() => {
-                  setShowConfirmSubmitModal(false);
-                  handleSubmitAndExit();
-                }}
+                className="btn-modal-cancel"
+                onClick={() => setShowConfirmSubmitModal(false)}
                 disabled={isSubmitting}
               >
-                <span>Submit</span>
+                Cancel
               </button>
               <button
                 type="button"
@@ -1909,6 +1982,84 @@ const ApplicationForm = () => {
                 disabled={isSubmitting}
               >
                 Edit Application
+              </button>
+              <button
+                type="button"
+                className="btn-modal-download"
+                onClick={() => {
+                  setShowConfirmSubmitModal(false);
+                  handleSubmitAndExit();
+                }}
+                disabled={isSubmitting}
+              >
+                <span>Submit</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Inline Video Player Modal */}
+      {videoModalFile && (
+        <div
+          className="submission-modal-backdrop"
+          onClick={() => setVideoModalFile(null)}
+        >
+          <div
+            className="video-player-modal-box"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="video-player-modal-header">
+              <h3 className="video-player-modal-title" title={videoModalFile.FileName || videoModalFile.fileName}>
+                <Video size={18} />
+                <span>{videoModalFile.FileName || videoModalFile.fileName || 'Uploaded Video'}</span>
+              </h3>
+              <button
+                type="button"
+                className="video-modal-close-btn"
+                onClick={() => setVideoModalFile(null)}
+                aria-label="Close video player"
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <div className="video-player-modal-body">
+              {!videoPlayError ? (
+                <video
+                  key={getFileUrl(videoModalFile.FilePath || videoModalFile.filePath)}
+                  src={getFileUrl(videoModalFile.FilePath || videoModalFile.filePath)}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  className="video-player-element"
+                  onError={() => setVideoPlayError(true)}
+                >
+                  Your browser does not support embedded playback of this video format.
+                </video>
+              ) : (
+                <div className="video-play-fallback">
+                  <Video size={40} color="#64748b" />
+                  <p>This video format (e.g., MOV/HEVC) cannot be played directly in your browser. Please download the video to play it on your device.</p>
+                </div>
+              )}
+            </div>
+            <div className="video-player-modal-footer">
+              <button
+                type="button"
+                className="btn-download-file"
+                onClick={() => handleDownloadAttachedFile(videoModalFile, 'video.mp4')}
+              >
+                <Download size={15} />
+                <span>Download Video</span>
+              </button>
+              <button
+                type="button"
+                className="btn-modal-cancel"
+                onClick={() => setVideoModalFile(null)}
+              >
+                Close
               </button>
             </div>
           </div>

@@ -65,7 +65,9 @@ const applyExcelStyling = (worksheet, titleText, headers, rowsData) => {
         wrapText: true
       };
 
-      if (isNumber) {
+      if (h.numFmt) {
+        cell.numFmt = h.numFmt;
+      } else if (isNumber) {
         cell.numFmt = Number.isInteger(val) ? '0' : '0.00';
       }
 
@@ -355,6 +357,106 @@ export const exportJuryApplicationsExcel = async (apps = [], type = 'SCORED', us
 
   const dateStr = new Date().toISOString().split('T')[0];
   const fileName = `Jury_${type}_Applications_${dateStr}.xlsx`;
+  await downloadWorkbook(workbook, fileName);
+};
+
+/**
+ * Export Jury Portal Applications matching exact Jury Dashboard Table columns & status
+ */
+export const exportJuryPortalExcel = async (apps = [], activeTab = 'ALL', categoryFormatter = null) => {
+  const workbook = new ExcelJS.Workbook();
+  const tabLabel = activeTab === 'PENDING' ? 'Pending' : activeTab === 'COMPLETED' ? 'Completed' : 'All';
+  const title = `OPPI Annual Awards — Jury Evaluation Report (${tabLabel} Applications)`;
+  const worksheet = workbook.addWorksheet(`Jury ${tabLabel} Apps`);
+
+  const headers = [
+    { header: 'App ID', key: 'appId', width: 12, align: 'center', numFmt: '@' },
+    { header: 'Applicant Name', key: 'applicantName', width: 26 },
+    { header: 'Company', key: 'company', width: 30 },
+    { header: 'Category', key: 'category', width: 36 },
+    { header: 'Status', key: 'status', width: 16, align: 'center' },
+    { header: 'Score', key: 'score', width: 14, align: 'center' },
+    { header: 'Remarks', key: 'remarks', width: 38 }
+  ];
+
+  const rows = apps.map((app) => {
+    const isScored = Boolean(app.review && !app.review.isDraft);
+    const scoreVal = isScored
+      ? (app.review.weightedScore ?? Math.round(
+          (app.review.innovationIpScore || 0) +
+          (app.review.teamStrengthScore || 0) +
+          (app.review.businessPlanScore || 0) +
+          (app.review.impactScore || 0)
+        ))
+      : '—';
+
+    let remarksText = '—';
+    if (app.review?.comments) {
+      try {
+        if (String(app.review.comments).trim().startsWith('{')) {
+          const parsed = JSON.parse(app.review.comments);
+          remarksText = parsed.remarks?.trim() || '—';
+        } else {
+          remarksText = String(app.review.comments).trim() || '—';
+        }
+      } catch {
+        remarksText = String(app.review.comments).trim() || '—';
+      }
+    }
+
+    const displayCategory = categoryFormatter
+      ? (categoryFormatter(app.category) || app.category || '—')
+      : (app.category || '—');
+
+    return {
+      appId: `#${String(app.id).padStart(2, '0')}`,
+      applicantName: app.applicant_name || app.user_name || '—',
+      company: app.company || app.institute_name || '—',
+      category: displayCategory,
+      status: isScored ? 'Completed' : 'Pending',
+      score: scoreVal,
+      remarks: remarksText
+    };
+  });
+
+  applyExcelStyling(worksheet, title, headers, rows);
+
+  const dateStr = new Date().toISOString().split('T')[0];
+  const fileName = `OPPI_Jury_${tabLabel}_Applications_${dateStr}.xlsx`;
+  await downloadWorkbook(workbook, fileName);
+};
+
+/**
+ * Export Jury Members List to Excel (.xlsx) with explicit Text formatting on Evaluation Status
+ * so values like "00/03" or "01/03" are never auto-converted to Dates by Excel.
+ */
+export const exportJuryMembersExcel = async (members = [], getEvaluationStatusFn) => {
+  const workbook = new ExcelJS.Workbook();
+  const title = 'OPPI Annual Awards — Jury Members Evaluation Status';
+  const worksheet = workbook.addWorksheet('Jury Members');
+
+  const headers = [
+    { header: 'S. No.', key: 'sno', width: 10, align: 'center', numFmt: '@' },
+    { header: 'Name', key: 'name', width: 26 },
+    { header: 'Email', key: 'email', width: 30 },
+    { header: 'Role / Designation', key: 'role', width: 34 },
+    { header: 'Category', key: 'category', width: 36 },
+    { header: 'Evaluation Status', key: 'evalStatus', width: 20, align: 'center', numFmt: '@' }
+  ];
+
+  const rows = members.map((m, idx) => ({
+    sno: String(idx + 1).padStart(2, '0'),
+    name: m.name || '—',
+    email: m.email || '—',
+    role: m.role || '—',
+    category: m.category || m.Category || '—',
+    evalStatus: String(getEvaluationStatusFn ? getEvaluationStatusFn(m) : '00/00')
+  }));
+
+  applyExcelStyling(worksheet, title, headers, rows);
+
+  const dateStr = new Date().toISOString().split('T')[0];
+  const fileName = `OPPI_Annual_Awards_Jury_Members_${dateStr}.xlsx`;
   await downloadWorkbook(workbook, fileName);
 };
 

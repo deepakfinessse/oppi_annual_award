@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { getScientistApplication, getApplicationReview, getFileUrl } from '../../utils/api';
 import { downloadApplicationZip } from '../../utils/applicationDownload';
-import { FileText, Video, Download, CheckCircle, ExternalLink, Loader2 } from 'lucide-react';
+import { FileText, Video, Download, CheckCircle, ExternalLink, Loader2, Play, X } from 'lucide-react';
 import './ApplicationPreview.css';
 
 const isImageFile = (fileNameOrPath) => {
@@ -15,6 +15,36 @@ const ApplicationPreview = ({ appId }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [downloadingZip, setDownloadingZip] = useState(false);
+  const [videoModalFile, setVideoModalFile] = useState(null);
+  const [videoPlayError, setVideoPlayError] = useState(false);
+
+  const handleDownloadFile = async (file, fallbackName = 'attachment') => {
+    const fUrl = getFileUrl(file?.FilePath || file?.filePath);
+    const fName = file?.FileName || file?.fileName || fallbackName;
+    if (!fUrl) return;
+    try {
+      const resp = await fetch(fUrl);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = fName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(blobUrl);
+    } catch {
+      const a = document.createElement('a');
+      a.href = fUrl;
+      a.download = fName;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
+  };
 
   const handleDownloadFormZip = async () => {
     if (!data) return;
@@ -82,10 +112,14 @@ const ApplicationPreview = ({ appId }) => {
   const fileUploads = data.file_uploads || [];
   const { applicant_detail: ad, application_detail: apd } = data;
 
-  const compName = pInfo?.company_name || data.user_organisation || ad?.instituteName || '—';
+  const compName = pInfo?.company_name || ad?.instituteName || data.user_organisation || '—';
   const categoryName = pInfo?.award_category || apd?.category || '—';
-  const repName = data.user_name || `${ad?.firstName || ''} ${ad?.lastName || ''}`.trim() || '—';
+  const editedRepName = `${ad?.firstName || ''} ${ad?.lastName || ''}`.trim();
+  const repName = pInfo?.representative_name || editedRepName || data.user_name || '—';
   const designation = pInfo?.designation || '—';
+  const genderVal = ad?.gender || data.user?.gender || '—';
+  const emailVal = ad?.email || data.user_email || '—';
+  const mobileVal = ad?.mobile || data.user_mobile || '—';
   const briefDesc = pInfo?.company_brief || apd?.briefStatement || '';
 
   return (
@@ -115,9 +149,9 @@ const ApplicationPreview = ({ appId }) => {
             ['OPPI Member Company', compName],
             ['Representative Name', repName],
             ['Designation', designation],
-            ['Gender', data.user?.gender || ad?.gender || '—'],
-            ['Email Address', data.user_email || ad?.email || '—'],
-            ['Mobile Number', data.user_mobile || ad?.mobile || '—'],
+            ['Gender', genderVal],
+            ['Email Address', emailVal],
+            ['Mobile Number', mobileVal],
             ['Submission Status', data.status || '—'],
           ].map(([label, val]) => (
             <div key={label} className="preview-data-field">
@@ -165,9 +199,30 @@ const ApplicationPreview = ({ appId }) => {
                       </div>
                     </div>
                   </div>
-                  <a href={fUrl} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '30px', height: '30px', borderRadius: '6px', backgroundColor: '#edf2f7', color: '#2b6cb0', textDecoration: 'none' }} title="Open file">
-                    <ExternalLink size={16} />
-                  </a>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                    {isVid ? (
+                      <button
+                        type="button"
+                        onClick={() => { setVideoPlayError(false); setVideoModalFile(file); }}
+                        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '30px', height: '30px', borderRadius: '6px', backgroundColor: '#e0f2fe', color: '#0369a1', border: 'none', cursor: 'pointer' }}
+                        title="Play video"
+                      >
+                        <Play size={15} />
+                      </button>
+                    ) : (
+                      <a href={fUrl} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '30px', height: '30px', borderRadius: '6px', backgroundColor: '#edf2f7', color: '#2b6cb0', textDecoration: 'none' }} title="Open file">
+                        <ExternalLink size={16} />
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadFile(file, fName)}
+                      style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '30px', height: '30px', borderRadius: '6px', backgroundColor: '#dcfce7', color: '#15803d', border: 'none', cursor: 'pointer' }}
+                      title="Download file"
+                    >
+                      <Download size={15} />
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -200,6 +255,65 @@ const ApplicationPreview = ({ appId }) => {
                 </span>
               </div>
             )}
+          </div>
+        </div>
+      )}
+      {/* INLINE VIDEO PLAYER MODAL */}
+      {videoModalFile && (
+        <div
+          style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.65)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}
+          onClick={() => setVideoModalFile(null)}
+        >
+          <div
+            style={{ background: '#fff', borderRadius: '12px', width: '92%', maxWidth: '760px', overflow: 'hidden', boxShadow: '0 24px 60px rgba(0,0,0,0.3)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 16px', borderBottom: '1px solid #e2e8f0' }}>
+              <strong style={{ fontSize: '14px', color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {videoModalFile.FileName || videoModalFile.fileName || 'Uploaded Video'}
+              </strong>
+              <button
+                type="button"
+                onClick={() => setVideoModalFile(null)}
+                style={{ border: 'none', background: '#f1f5f9', borderRadius: '6px', width: '30px', height: '30px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div style={{ background: '#0f172a', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '240px', maxHeight: '65vh' }}>
+              {!videoPlayError ? (
+                <video
+                  key={getFileUrl(videoModalFile.FilePath || videoModalFile.filePath)}
+                  src={getFileUrl(videoModalFile.FilePath || videoModalFile.filePath)}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  style={{ width: '100%', maxHeight: '65vh', background: '#000' }}
+                  onError={() => setVideoPlayError(true)}
+                />
+              ) : (
+                <div style={{ padding: '2rem', color: '#cbd5e1', textAlign: 'center', fontSize: '14px' }}>
+                  This video format cannot be played directly in your browser. Use the Download button below to view it on your device.
+                </div>
+              )}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', padding: '10px 16px', background: '#f8fafc', borderTop: '1px solid #e2e8f0' }}>
+              <button
+                type="button"
+                onClick={() => handleDownloadFile(videoModalFile, 'video.mp4')}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: '#16a34a', color: '#fff', border: 'none', borderRadius: '6px', padding: '7px 14px', fontWeight: 600, fontSize: '13px', cursor: 'pointer' }}
+              >
+                <Download size={14} />
+                <span>Download Video</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setVideoModalFile(null)}
+                style={{ background: '#e2e8f0', color: '#1e293b', border: 'none', borderRadius: '6px', padding: '7px 14px', fontWeight: 600, fontSize: '13px', cursor: 'pointer' }}
+              >
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}

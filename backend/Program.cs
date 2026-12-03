@@ -579,12 +579,41 @@ if (!File.Exists(targetLogo))
     }
 }
 
+var contentTypeProvider = new Microsoft.AspNetCore.StaticFiles.FileExtensionContentTypeProvider();
+contentTypeProvider.Mappings[".mp4"] = "video/mp4";
+contentTypeProvider.Mappings[".mov"] = "video/quicktime";
+contentTypeProvider.Mappings[".webm"] = "video/webm";
+contentTypeProvider.Mappings[".avi"] = "video/x-msvideo";
+contentTypeProvider.Mappings[".mkv"] = "video/x-matroska";
+contentTypeProvider.Mappings[".pdf"] = "application/pdf";
+contentTypeProvider.Mappings[".doc"] = "application/msword";
+contentTypeProvider.Mappings[".docx"] = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+contentTypeProvider.Mappings[".ppt"] = "application/vnd.ms-powerpoint";
+contentTypeProvider.Mappings[".pptx"] = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+
+var uploadsFileProvider = new Microsoft.Extensions.FileProviders.PhysicalFileProvider(uploadsDir);
 app.UseStaticFiles(new StaticFileOptions
 {
-    FileProvider = new Microsoft.Extensions.FileProviders.PhysicalFileProvider(uploadsDir),
+    FileProvider = uploadsFileProvider,
     RequestPath = "/uploads",
+    ContentTypeProvider = contentTypeProvider,
+    ServeUnknownFileTypes = true,
+    DefaultContentType = "application/octet-stream",
     OnPrepareResponse = ctx => {
         ctx.Context.Response.Headers.Append("Access-Control-Allow-Origin", "*");
+        ctx.Context.Response.Headers.Append("Accept-Ranges", "bytes");
+    }
+});
+app.UseStaticFiles(new StaticFileOptions
+{
+    FileProvider = uploadsFileProvider,
+    RequestPath = "/api/uploads",
+    ContentTypeProvider = contentTypeProvider,
+    ServeUnknownFileTypes = true,
+    DefaultContentType = "application/octet-stream",
+    OnPrepareResponse = ctx => {
+        ctx.Context.Response.Headers.Append("Access-Control-Allow-Origin", "*");
+        ctx.Context.Response.Headers.Append("Accept-Ranges", "bytes");
     }
 });
 
@@ -695,6 +724,25 @@ static bool IsValidMobileWithOptionalExtension(string? mobile)
     return System.Text.RegularExpressions.Regex.IsMatch(compact, @"^\d{10}$");
 }
 
+static string ResolveFrontendUrl(HttpContext ctx, IConfiguration config)
+{
+    var origin = ctx.Request.Headers["Origin"].FirstOrDefault();
+    if (!string.IsNullOrWhiteSpace(origin) && Uri.TryCreate(origin, UriKind.Absolute, out var originUri) &&
+        (originUri.Scheme == Uri.UriSchemeHttp || originUri.Scheme == Uri.UriSchemeHttps))
+    {
+        return originUri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
+    }
+
+    var referer = ctx.Request.Headers["Referer"].FirstOrDefault();
+    if (!string.IsNullOrWhiteSpace(referer) && Uri.TryCreate(referer, UriKind.Absolute, out var refererUri) &&
+        (refererUri.Scheme == Uri.UriSchemeHttp || refererUri.Scheme == Uri.UriSchemeHttps))
+    {
+        return refererUri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
+    }
+
+    return (config["FrontendUrl"] ?? "https://oppi.nivyam.com").TrimEnd('/');
+}
+
 
 // ========== AUTH ==========
 var auth = app.MapGroup("/auth").RequireRateLimiting("auth");
@@ -756,7 +804,8 @@ auth.MapPost("/register", async (RegisterDto dto, InnovationDbContext db,
     try
     {
         var displayName = $"{user.FirstName} {user.LastName}".Trim();
-        await emailService.SendRegistrationEmailAsync(user.Email, displayName, user.Id);
+        var frontendUrl = ResolveFrontendUrl(ctx, builder.Configuration);
+        await emailService.SendRegistrationEmailAsync(user.Email, displayName, user.Id, frontendUrl);
     }
     catch (Exception ex)
     {
@@ -771,17 +820,27 @@ auth.MapPost("/register", async (RegisterDto dto, InnovationDbContext db,
 auth.MapPost("/login", async (LoginDto dto, InnovationDbContext db, JwtService jwt,
     AuditService audit, IValidator<LoginDto> v, HttpContext ctx, ICaptchaService captchaService) =>
 {
+    if (!string.IsNullOrWhiteSpace(dto.Payload))
+    {
+        var decrypted = PayloadEncryption.DecryptPayload<LoginDto>(dto.Payload);
+        if (decrypted == null)
+            return Results.BadRequest(new { message = "Invalid login request payload" });
+        dto.Email = decrypted.Email;
+        dto.Password = decrypted.Password;
+    }
+
     if (!await captchaService.ValidateCaptchaAsync(dto.CaptchaId, dto.CaptchaAnswer))
         return Results.BadRequest(new { message = "Invalid or expired captcha" });
 
     var vr = await v.ValidateAsync(dto);
     if (!vr.IsValid) return Results.BadRequest(new { errors = vr.Errors.Select(e => e.ErrorMessage) });
-    var user = db.Users.FirstOrDefault(x => x.Email == dto.Email);
+    var emailClean = (dto.Email ?? "").Trim();
+    var user = db.Users.FirstOrDefault(x => x.Email == emailClean);
     if (user == null)
-    { await audit.LogAsync(null, "LOGIN_FAILED", null, null, $"Email: {dto.Email} - User not found", GetIp(ctx));
+    { await audit.LogAsync(null, "LOGIN_FAILED", null, null, $"Email: {emailClean} - User not found", GetIp(ctx));
       return Results.BadRequest(new { message = "No account found with this email. Please register first." }); }
-    if (!BCrypt.Net.BCrypt.Verify(dto.Password, user.PasswordHash))
-    { await audit.LogAsync(null, "LOGIN_FAILED", null, null, $"Email: {dto.Email} - Wrong password", GetIp(ctx));
+    if (!BCrypt.Net.BCrypt.Verify(dto.Password ?? "", user.PasswordHash))
+    { await audit.LogAsync(null, "LOGIN_FAILED", null, null, $"Email: {emailClean} - Wrong password", GetIp(ctx));
       return Results.BadRequest(new { message = "Invalid credentials" }); }
 
     var at = jwt.GenerateAccessToken(user);
@@ -793,7 +852,7 @@ auth.MapPost("/login", async (LoginDto dto, InnovationDbContext db, JwtService j
             dob = user.Dob, gender = user.Gender, organisation = user.Organisation, email = user.Email, mobile = user.Mobile, role = user.Role } });
 });
 
-auth.MapPost("/forgot-password", async (ForgotPasswordDto dto, InnovationDbContext db, EmailService emailService, ICaptchaService captchaService, IValidator<ForgotPasswordDto> v) =>
+auth.MapPost("/forgot-password", async (ForgotPasswordDto dto, HttpContext ctx, InnovationDbContext db, EmailService emailService, ICaptchaService captchaService, IValidator<ForgotPasswordDto> v) =>
 {
     var vr = await v.ValidateAsync(dto);
     if (!vr.IsValid) return Results.BadRequest(new { errors = vr.Errors.Select(e => e.ErrorMessage) });
@@ -816,7 +875,8 @@ auth.MapPost("/forgot-password", async (ForgotPasswordDto dto, InnovationDbConte
     try
     {
         var displayName = $"{user.FirstName} {user.LastName}".Trim();
-        await emailService.SendResetPasswordEmailAsync(dto.Email, displayName, otp, user.Id);
+        var frontendUrl = ResolveFrontendUrl(ctx, builder.Configuration);
+        await emailService.SendResetPasswordEmailAsync(dto.Email, displayName, otp, user.Id, frontendUrl);
         Log.Information("Password reset email sent successfully to {Email}", dto.Email);
     }
     catch (Exception ex)
@@ -857,6 +917,15 @@ auth.MapPost("/reset-password", async (ResetPasswordDto dto, InnovationDbContext
 
 auth.MapPost("/change-password", async (ChangePasswordDto dto, HttpContext ctx, InnovationDbContext db, ICaptchaService captchaService, IValidator<ChangePasswordDto> v) =>
 {
+    if (!string.IsNullOrWhiteSpace(dto.Payload))
+    {
+        var decrypted = PayloadEncryption.DecryptPayload<ChangePasswordDto>(dto.Payload);
+        if (decrypted == null)
+            return Results.BadRequest(new { message = "Invalid password change payload" });
+        dto.Old_Password = decrypted.Old_Password;
+        dto.New_Password = decrypted.New_Password;
+    }
+
     var vr = await v.ValidateAsync(dto);
     if (!vr.IsValid) return Results.BadRequest(new { errors = vr.Errors.Select(e => e.ErrorMessage) });
 
@@ -865,11 +934,11 @@ auth.MapPost("/change-password", async (ChangePasswordDto dto, HttpContext ctx, 
 
     var uid = GetUid(ctx); if (uid == null) return Results.Unauthorized();
     var user = await db.Users.FindAsync(uid.Value); if (user == null) return Results.NotFound();
-    if (!BCrypt.Net.BCrypt.Verify(dto.Old_Password, user.PasswordHash))
+    if (!BCrypt.Net.BCrypt.Verify(dto.Old_Password ?? "", user.PasswordHash))
         return Results.BadRequest(new { message = "Current password is incorrect" });
-    user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.New_Password);
+    user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.New_Password ?? "");
     await db.SaveChangesAsync();
-    return Results.Ok(new { message = "Password changed" });
+    return Results.Ok(new { message = "Password changed successfully" });
 }).RequireAuthorization();
 
 app.MapGet("/public/panel-members", async (InnovationDbContext db) =>
@@ -894,7 +963,10 @@ app.MapGet("/public/panel-members", async (InnovationDbContext db) =>
 
 app.MapGet("/public/past-winners", async (InnovationDbContext db) =>
 {
-    var winners = await db.PastWinners.OrderByDescending(w => w.Year).ThenBy(w => w.Category).ToListAsync();
+    var winners = await db.PastWinners
+        .OrderByDescending(w => w.CreatedAt)
+        .ThenByDescending(w => w.Id)
+        .ToListAsync();
     return Results.Ok(winners);
 });
 
@@ -1593,15 +1665,41 @@ api.MapGet("/application/review/{id}", async (int id, HttpContext ctx, Innovatio
     var pInfo = await db.PersonalInfos.FirstOrDefaultAsync(x => x.ApplicationId == id);
     var fileUploads = await db.FileUploads.Where(x => x.ApplicationId == id).ToListAsync();
 
+    var resolvedRepName = "";
+    if (applicant != null && (!string.IsNullOrWhiteSpace(applicant.FirstName) || !string.IsNullOrWhiteSpace(applicant.LastName)))
+    {
+        resolvedRepName = $"{applicant.FirstName} {applicant.LastName}".Trim();
+    }
+    if (string.IsNullOrWhiteSpace(resolvedRepName) && a.User != null)
+    {
+        resolvedRepName = $"{a.User.FirstName} {a.User.LastName}".Trim();
+    }
+
+    var resolvedEmail = !string.IsNullOrWhiteSpace(applicant?.Email) ? applicant!.Email : a.User?.Email;
+    var resolvedMobile = !string.IsNullOrWhiteSpace(applicant?.Mobile) ? applicant!.Mobile : a.User?.Mobile;
+    var resolvedGender = !string.IsNullOrWhiteSpace(applicant?.Gender) ? applicant!.Gender : a.User?.Gender;
+    var resolvedOrg = !string.IsNullOrWhiteSpace(pInfo?.CompanyName)
+        ? pInfo!.CompanyName
+        : (!string.IsNullOrWhiteSpace(applicant?.InstituteName) ? applicant!.InstituteName : a.User?.Organisation);
+
     return Results.Ok(new {
         id = a.Id, status = a.Status, submitted_at = a.SubmittedAt,
-        user_name = a.User?.FirstName + " " + a.User?.LastName,
-        user_email = a.User?.Email,
-        user_mobile = a.User?.Mobile,
-        user_organisation = a.User?.Organisation,
+        user_name = resolvedRepName,
+        user_email = resolvedEmail,
+        user_mobile = resolvedMobile,
+        user_organisation = resolvedOrg,
+        user = new {
+            first_name = !string.IsNullOrWhiteSpace(applicant?.FirstName) ? applicant!.FirstName : a.User?.FirstName,
+            last_name = !string.IsNullOrWhiteSpace(applicant?.LastName) ? applicant!.LastName : a.User?.LastName,
+            email = resolvedEmail,
+            mobile = resolvedMobile,
+            gender = resolvedGender,
+            organisation = resolvedOrg
+        },
         personal_info = pInfo == null ? null : new {
             award_category = pInfo.CategoryOfWork,
-            company_name = pInfo.CompanyName ?? a.User?.Organisation,
+            company_name = resolvedOrg,
+            representative_name = resolvedRepName,
             designation = pInfo.Designation,
             company_brief = pInfo.CompanyBrief
         },
@@ -1609,13 +1707,21 @@ api.MapGet("/application/review/{id}", async (int id, HttpContext ctx, Innovatio
             f.Id, f.Section, f.FileName, f.FilePath, f.FileSize, f.FileType
         }),
         applicant_detail = applicant != null ? (object)new {
-            applicant.PhotoPath, applicant.Title, applicant.FirstName, applicant.MiddleName, applicant.LastName,
-            applicant.Dob, applicant.Gender, applicant.Email, applicant.Telephone, applicant.Mobile,
-            applicant.Discipline, applicant.InstituteCategory, applicant.InstituteName
+            applicant.PhotoPath, applicant.Title,
+            FirstName = !string.IsNullOrWhiteSpace(applicant.FirstName) ? applicant.FirstName : a.User?.FirstName,
+            applicant.MiddleName,
+            LastName = !string.IsNullOrWhiteSpace(applicant.LastName) ? applicant.LastName : a.User?.LastName,
+            applicant.Dob,
+            Gender = resolvedGender,
+            Email = resolvedEmail,
+            applicant.Telephone,
+            Mobile = resolvedMobile,
+            applicant.Discipline, applicant.InstituteCategory,
+            InstituteName = resolvedOrg
         } : new {
             PhotoPath = (string?)null, Title = a.User?.Title, FirstName = a.User?.FirstName, MiddleName = a.User?.MiddleName, LastName = a.User?.LastName,
-            Dob = a.User?.Dob, Gender = a.User?.Gender, Email = a.User?.Email, Telephone = (string?)null, Mobile = a.User?.Mobile,
-            Discipline = (string?)null, InstituteCategory = "OPPI Member Company", InstituteName = pInfo?.CompanyName ?? a.User?.Organisation ?? ""
+            Dob = a.User?.Dob, Gender = resolvedGender, Email = resolvedEmail, Telephone = (string?)null, Mobile = resolvedMobile,
+            Discipline = (string?)null, InstituteCategory = "OPPI Member Company", InstituteName = resolvedOrg ?? ""
         },
         application_detail = appDetail != null ? (object)new {
             appDetail.Id, appDetail.Category, appDetail.BriefStatement, appDetail.SignificantContribution,
@@ -1702,7 +1808,11 @@ api.MapGet("/admin/users", async (HttpContext ctx, InnovationDbContext db) =>
     var uid = GetUid(ctx); if (uid == null) return Results.Unauthorized();
     var user = await db.Users.FindAsync(uid.Value);
     if (user?.Role != "ADMIN") return Results.Forbid();
-    var users = await db.Users.Select(u => new { u.Id, u.FirstName, u.LastName, u.Email, u.Mobile, u.Organisation, u.Role, u.CreatedAt }).ToListAsync();
+    var users = await db.Users
+        .OrderByDescending(u => u.CreatedAt)
+        .ThenByDescending(u => u.Id)
+        .Select(u => new { u.Id, u.FirstName, u.LastName, u.Email, u.Mobile, u.Organisation, u.Role, u.CreatedAt })
+        .ToListAsync();
     return Results.Ok(users);
 });
 
@@ -1713,7 +1823,7 @@ api.MapGet("/admin/applications", async (HttpContext ctx, InnovationDbContext db
     if (user?.Role != "ADMIN") return Results.Forbid();
 
     var rawApps = await db.Applications.Include(a => a.User)
-        .OrderByDescending(a => a.Status != "DRAFT")
+        .OrderByDescending(a => a.SubmittedAt ?? a.CreatedAt)
         .ThenByDescending(a => a.Id)
         .ToListAsync();
 
@@ -1909,6 +2019,18 @@ api.MapPost("/admin/panel-members", async (PanelMemberDto dto, InnovationDbConte
         return Results.BadRequest(new { message = "Password must be at least 8 characters long and contain at least 1 uppercase letter, 1 lowercase letter, and 1 number." });
     }
 
+    var normalizedEmail = dto.Email.Trim().ToLower();
+    var duplicateMember = await db.PanelMembers.AnyAsync(pm => pm.Email != null && pm.Email.Trim().ToLower() == normalizedEmail);
+    if (duplicateMember)
+    {
+        return Results.BadRequest(new { message = "A member with this email already exists. Email must be unique." });
+    }
+    var existingUser = await db.Users.AnyAsync(u => u.Email.ToLower() == normalizedEmail);
+    if (existingUser)
+    {
+        return Results.BadRequest(new { message = "This email is already registered to another user. Please use a unique email." });
+    }
+
     var member = new PanelMember
     {
         Name = dto.Name,
@@ -1929,30 +2051,18 @@ api.MapPost("/admin/panel-members", async (PanelMemberDto dto, InnovationDbConte
     var firstName = nameParts.Length > 0 ? nameParts[0] : dto.Name;
     var lastName = nameParts.Length > 1 ? nameParts[1] : "";
 
-    var matchingUser = await db.Users.FirstOrDefaultAsync(u => u.Email == dto.Email.Trim());
-    if (matchingUser == null)
+    var newUser = new User
     {
-        var newUser = new User
-        {
-            FirstName = firstName,
-            LastName = lastName,
-            Email = dto.Email.Trim(),
-            Role = dto.Type.ToUpper(),
-            PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password.Trim()),
-            CreatedAt = DateTime.UtcNow
-        };
-        db.Users.Add(newUser);
-        await db.SaveChangesAsync();
-        member.UserId = newUser.Id;
-    }
-    else
-    {
-        matchingUser.FirstName = firstName;
-        matchingUser.LastName = lastName;
-        matchingUser.Role = dto.Type.ToUpper();
-        matchingUser.PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password.Trim());
-        member.UserId = matchingUser.Id;
-    }
+        FirstName = firstName,
+        LastName = lastName,
+        Email = dto.Email.Trim(),
+        Role = dto.Type.ToUpper(),
+        PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password.Trim()),
+        CreatedAt = DateTime.UtcNow
+    };
+    db.Users.Add(newUser);
+    await db.SaveChangesAsync();
+    member.UserId = newUser.Id;
 
     await db.SaveChangesAsync();
     return Results.Ok(new { message = "Panel member created successfully", member });
@@ -1979,6 +2089,33 @@ api.MapPut("/admin/panel-members/{id}", async (int id, PanelMemberDto dto, Innov
     }
 
     var oldEmail = member.Email;
+    var newEmailTrimmed = dto.Email.Trim();
+    var newEmailLower = newEmailTrimmed.ToLower();
+
+    var duplicateOtherMember = await db.PanelMembers.AnyAsync(pm => pm.Id != id && pm.Email != null && pm.Email.Trim().ToLower() == newEmailLower);
+    if (duplicateOtherMember)
+    {
+        return Results.BadRequest(new { message = "Another member with this email already exists. Email must be unique." });
+    }
+
+    // Sync with users table
+    User? matchingUser = null;
+    if (member.UserId.HasValue)
+    {
+        matchingUser = await db.Users.FindAsync(member.UserId.Value);
+    }
+    if (matchingUser == null && !string.IsNullOrWhiteSpace(oldEmail))
+    {
+        matchingUser = await db.Users.FirstOrDefaultAsync(u => u.Email.ToLower() == oldEmail.Trim().ToLower());
+    }
+
+    var duplicateOtherUser = await db.Users.AnyAsync(u =>
+        u.Email.ToLower() == newEmailLower &&
+        (matchingUser == null || u.Id != matchingUser.Id));
+    if (duplicateOtherUser)
+    {
+        return Results.BadRequest(new { message = "This email is already registered to another user. Please use a unique email." });
+    }
 
     member.Name = dto.Name;
     member.Role = dto.Role;
@@ -1986,19 +2123,8 @@ api.MapPut("/admin/panel-members/{id}", async (int id, PanelMemberDto dto, Innov
     member.Category = dto.Category;
     member.ImagePath = dto.ImagePath;
     member.SortOrder = dto.SortOrder;
-    member.Email = dto.Email.Trim();
+    member.Email = newEmailTrimmed;
     member.Password = null;
-
-    // Sync with users table
-    User? matchingUser = null;
-    if (!string.IsNullOrWhiteSpace(oldEmail))
-    {
-        matchingUser = await db.Users.FirstOrDefaultAsync(u => u.Email == oldEmail.Trim());
-    }
-    if (matchingUser == null)
-    {
-        matchingUser = await db.Users.FirstOrDefaultAsync(u => u.Email == dto.Email.Trim());
-    }
 
     var namePartsUpdate = dto.Name.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
     var firstNameUpdate = namePartsUpdate.Length > 0 ? namePartsUpdate[0] : dto.Name;
@@ -2510,19 +2636,24 @@ api.MapGet("/jury/applications", async (HttpContext ctx, InnovationDbContext db)
 
     var apps = await db.Applications.Include(a => a.User)
         .Where(a => a.Status != "DRAFT" && a.Status != "VALIDATOR_REJECTED")
+        .OrderByDescending(a => a.SubmittedAt ?? a.CreatedAt)
+        .ThenByDescending(a => a.Id)
         .Select(a => new {
-            a.Id, a.Status, a.SubmittedAt,
+            a.Id, a.Status, a.SubmittedAt, a.CreatedAt,
             user_name = a.User.FirstName + " " + a.User.LastName,
             user_email = a.User.Email,
             applicant_name = db.ApplicantDetails.Where(ad => ad.ApplicationId == a.Id)
-                .Select(ad => ad.FirstName + " " + ad.LastName).FirstOrDefault(),
+                .Select(ad => (ad.FirstName + " " + ad.LastName).Trim()).FirstOrDefault(),
             applicant_email = db.ApplicantDetails.Where(ad => ad.ApplicationId == a.Id)
                 .Select(ad => ad.Email).FirstOrDefault() ?? a.User.Email,
+            applicant_mobile = db.ApplicantDetails.Where(ad => ad.ApplicationId == a.Id)
+                .Select(ad => ad.Mobile).FirstOrDefault() ?? a.User.Mobile ?? "",
             company = db.PersonalInfos.Where(pi => pi.ApplicationId == a.Id).Select(pi => pi.CompanyName).FirstOrDefault()
                 ?? db.ApplicantDetails.Where(ad => ad.ApplicationId == a.Id).Select(ad => ad.InstituteName).FirstOrDefault()
+                ?? a.User.Organisation
                 ?? "",
             institute_name = db.ApplicantDetails.Where(ad => ad.ApplicationId == a.Id)
-                .Select(ad => ad.InstituteName).FirstOrDefault() ?? "",
+                .Select(ad => ad.InstituteName).FirstOrDefault() ?? a.User.Organisation ?? "",
             category = db.PersonalInfos.Where(pi => pi.ApplicationId == a.Id).Select(pi => pi.CategoryOfWork).FirstOrDefault()
                 ?? db.ApplicationDetails.Where(apd => apd.ApplicationId == a.Id).Select(apd => apd.Category).FirstOrDefault()
                 ?? ""
@@ -2538,9 +2669,14 @@ api.MapGet("/jury/applications", async (HttpContext ctx, InnovationDbContext db)
 
     var result = filteredApps.Select(a => {
         var hasReview = juryReviews.TryGetValue(a.Id, out var jr);
+        var resolvedApplicantName = !string.IsNullOrWhiteSpace(a.applicant_name) ? a.applicant_name : a.user_name;
         return new {
-            a.Id, a.Status, a.SubmittedAt,
-            a.user_name, a.user_email, a.applicant_name, a.applicant_email, a.company, a.institute_name, a.category,
+            a.Id, a.Status, a.SubmittedAt, a.CreatedAt,
+            a.user_name, a.user_email,
+            applicant_name = resolvedApplicantName,
+            a.applicant_email,
+            a.applicant_mobile,
+            a.company, a.institute_name, a.category,
             assigned_category = assignedCategory,
             review = hasReview ? new {
                 jr.InnovationIpScore,
@@ -2691,7 +2827,19 @@ api.MapPost("/jury/approve/{appId}", async (int appId, JuryApprovalDto dto, Inno
 
     var finalizedReviewsCount = await db.JuryReviews.CountAsync(x => x.ApplicationId == appId && !x.IsDraft);
 
-    if (finalizedReviewsCount >= 4)
+    // Dynamically determine total juries assigned to this application's award category
+    var appPersonalInfo = await db.PersonalInfos.FirstOrDefaultAsync(x => x.ApplicationId == appId);
+    var appDet = await db.ApplicationDetails.FirstOrDefaultAsync(x => x.ApplicationId == appId);
+    var appCategory = appPersonalInfo?.CategoryOfWork ?? appDet?.Category ?? "";
+    var allJuryMembers = await db.PanelMembers
+        .Where(pm => pm.Type != null && pm.Type.ToUpper() == "JURY")
+        .ToListAsync();
+    var assignedJuryCount = !string.IsNullOrWhiteSpace(appCategory)
+        ? allJuryMembers.Count(pm => IsJuryCategoryMatch(pm.Category, appCategory))
+        : allJuryMembers.Count;
+    var requiredJuries = assignedJuryCount > 0 ? assignedJuryCount : 4;
+
+    if (finalizedReviewsCount >= requiredJuries)
     {
         a.Status = "JURY_APPROVED";
         a.JuryId = uid.Value;

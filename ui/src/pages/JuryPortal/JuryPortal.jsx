@@ -5,7 +5,7 @@ import Footer from '../../components/Footer/Footer';
 import ApplicationPreview from '../../components/ApplicationPreview/ApplicationPreview';
 import { getJuryApplications, juryApprove, saveJuryDraft, getUser, getPublicPanelMembers, clearTokens, logout } from '../../utils/api';
 import { Eye, X, Download, CheckCircle2, ChevronDown, LogOut, Award, Filter } from 'lucide-react';
-import { exportJuryApplicationsExcel } from '../../utils/excelExport';
+import { exportJuryPortalExcel } from '../../utils/excelExport';
 import { AWARD_CATEGORIES, isCategoryMatch } from '../../constants/categories';
 import { CATEGORY_CRITERIA_MAP, getCategoryCriteria } from '../../constants/scoringCriteria';
 import './JuryPortal.css';
@@ -176,7 +176,7 @@ const JuryPortal = () => {
   const handleDownloadExcel = async () => {
     setDownloadingExcel(true);
     try {
-      await exportJuryApplicationsExcel(displayedApps, activeTab);
+      await exportJuryPortalExcel(displayedApps, activeTab, getCategoryShortName);
       setSuccessMsg(`Jury applications Excel sheet downloaded successfully.`);
       setTimeout(() => setSuccessMsg(''), 3500);
     } catch (err) {

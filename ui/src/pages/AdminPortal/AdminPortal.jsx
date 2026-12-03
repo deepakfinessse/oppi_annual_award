@@ -29,7 +29,8 @@ import {
   exportRegistrationsExcel,
   exportDraftApplicationsExcel,
   exportSubmissionsExcel,
-  exportEvaluationRankingExcel
+  exportEvaluationRankingExcel,
+  exportJuryMembersExcel
 } from '../../utils/excelExport';
 import {
   exportRegistrationsWord,
@@ -385,92 +386,93 @@ const AdminPortal = () => {
     });
   };
 
-  // Build registration rows: one row per App ID (or one row with '—' if user has no apps yet)
-  const registrationRows = [];
-  users.forEach(u => {
-    // Only show users with the role 'USER'
-    if (u.role?.toUpperCase() !== 'USER') return;
+  // Build registration rows: strictly 1 row per registered user (newest first)
+  const registrationRows = users
+    .filter(u => {
+      if (u.role?.toUpperCase() !== 'USER') return false;
 
-    const userApps = getUserApps(u);
-    const hasSubmitted = userApps.some(app => app.status && app.status !== 'DRAFT');
-    const status = userApps.length === 0 ? 'REGISTERED' : (hasSubmitted ? 'SUBMITTED' : 'DRAFT');
+      const userApps = getUserApps(u);
+      const org = u.organisation || userApps[0]?.company || userApps[0]?.institute_name || '';
 
-    if (userFilter !== 'ALL') {
-      if (userFilter === 'REGISTERED' || userFilter === 'NEW') {
-        if (status !== 'REGISTERED') return;
-      } else if (status !== userFilter) {
-        return;
+      if (userOrgFilter !== 'ALL' && !isOrgMatch(org, userOrgFilter)) return false;
+
+      if (userCategoryFilter !== 'ALL') {
+        const hasCat = userApps.some(app => isCategoryMatch(app.category, userCategoryFilter));
+        if (!hasCat) return false;
       }
-    }
 
-    const fullName = `${u.firstName || ''} ${u.lastName || ''}`.trim() || '—';
-    const baseOrg = u.organisation || userApps[0]?.company || userApps[0]?.institute_name || '—';
-    const baseMobile = u.mobile || userApps[0]?.applicant_mobile || userApps[0]?.user_mobile || userApps[0]?.mobile || '—';
-    const baseDate = u.createdAt || u.created_at;
+      const hasSubmitted = userApps.some(app => app.status && app.status !== 'DRAFT');
+      const status = userApps.length === 0 ? 'REGISTERED' : (hasSubmitted ? 'SUBMITTED' : 'DRAFT');
 
-    if (userApps.length === 0) {
-      if (userOrgFilter !== 'ALL' && !isOrgMatch(baseOrg, userOrgFilter)) return;
-      if (userCategoryFilter !== 'ALL') return;
+      if (userFilter === 'ALL') return true;
+      if (userFilter === 'REGISTERED' || userFilter === 'NEW') return status === 'REGISTERED';
+      return status === userFilter;
+    })
+    .sort((a, b) => {
+      const dateA = new Date(a.createdAt || a.created_at || 0).getTime();
+      const dateB = new Date(b.createdAt || b.created_at || 0).getTime();
+      if (dateB !== dateA) return dateB - dateA;
+      return (Number(b.id) || 0) - (Number(a.id) || 0);
+    })
+    .map(u => {
+      const userApps = getUserApps(u);
+      const appIds = userApps.map(a => `#${String(a.id).padStart(2, '0')}`);
+      const fullName = `${u.firstName || ''} ${u.lastName || ''}`.trim() || '—';
+      const organisation = u.organisation || userApps[0]?.company || userApps[0]?.institute_name || '—';
+      const mobile = u.mobile || userApps[0]?.applicant_mobile || userApps[0]?.user_mobile || userApps[0]?.mobile || '—';
 
-      registrationRows.push({
+      const validCategories = Array.from(new Set(userApps.map(a => a.category?.trim()).filter(Boolean)));
+      let displayedCategories = validCategories;
+      if (validCategories.length > 0 && userCategoryFilter !== 'ALL') {
+        const matched = validCategories.filter(c => isCategoryMatch(c, userCategoryFilter));
+        displayedCategories = matched.length > 0 ? matched : validCategories;
+      }
+
+      return {
         rowKey: `user-${u.id}`,
         user: u,
-        app: null,
-        dateTime: baseDate,
-        appId: '—',
-        organisation: baseOrg,
+        dateTime: u.createdAt || u.created_at,
+        appIds,
+        appId: appIds.length > 0 ? appIds.join(', ') : '—',
+        organisation,
         fullName,
         email: u.email || '—',
-        mobile: baseMobile,
-        category: '—'
-      });
-    } else {
-      userApps.forEach(app => {
-        const rowOrg = u.organisation || app.company || app.institute_name || app.instituteName || '—';
-        const rowCategory = app.category?.trim() || '—';
-
-        if (userOrgFilter !== 'ALL' && !isOrgMatch(rowOrg, userOrgFilter)) return;
-        if (userCategoryFilter !== 'ALL' && !isCategoryMatch(rowCategory, userCategoryFilter)) return;
-
-        registrationRows.push({
-          rowKey: `user-${u.id}-app-${app.id}`,
-          user: u,
-          app,
-          dateTime: app.createdAt || app.created_at || baseDate,
-          appId: `#${String(app.id).padStart(2, '0')}`,
-          organisation: rowOrg,
-          fullName: fullName !== '—' ? fullName : (app.applicant_name || app.user_name || '—'),
-          email: u.email || app.applicant_email || app.user_email || '—',
-          mobile: u.mobile || app.applicant_mobile || app.user_mobile || app.mobile || '—',
-          category: rowCategory
-        });
-      });
-    }
-  });
+        mobile,
+        categories: displayedCategories,
+        category: displayedCategories.length > 0 ? displayedCategories.join(', ') : '—'
+      };
+    });
 
   const ANNUAL_AWARD_CATEGORIES = AWARD_CATEGORIES;
 
-  const filteredApps = apps.filter(app => {
-    const org = app.company || app.institute_name || app.instituteName || '';
+  const filteredApps = apps
+    .filter(app => {
+      const org = app.company || app.institute_name || app.instituteName || '';
 
-    // Organisation filter
-    if (appOrgFilter !== 'ALL') {
-      if (!isOrgMatch(org, appOrgFilter)) return false;
-    }
+      // Organisation filter
+      if (appOrgFilter !== 'ALL') {
+        if (!isOrgMatch(org, appOrgFilter)) return false;
+      }
 
-    // Category filter
-    if (appCategoryFilter !== 'ALL' && !isCategoryMatch(app.category, appCategoryFilter)) return false;
+      // Category filter
+      if (appCategoryFilter !== 'ALL' && !isCategoryMatch(app.category, appCategoryFilter)) return false;
 
-    // Status filter
-    if (appStatusFilter === 'ALL') return true;
-    if (appStatusFilter === 'DRAFT') return app.status === 'DRAFT';
-    if (appStatusFilter === 'SUBMITTED') return app.status === 'SUBMITTED';
-    if (appStatusFilter === 'UNDER_JURY_REVIEW') return app.status === 'UNDER_JURY_REVIEW';
-    if (appStatusFilter === 'JURY') return app.status === 'JURY_APPROVED' || app.status?.startsWith('JURY');
-    if (appStatusFilter === 'PANEL_CHAIR') return app.status?.startsWith('PANEL');
-    if (appStatusFilter === 'REJECTED') return app.status?.endsWith('_REJECTED') || ['VALIDATOR_REJECTED', 'JURY_REJECTED', 'PANEL_REJECTED'].includes(app.status);
-    return true;
-  });
+      // Status filter
+      if (appStatusFilter === 'ALL') return true;
+      if (appStatusFilter === 'DRAFT') return app.status === 'DRAFT';
+      if (appStatusFilter === 'SUBMITTED') return app.status === 'SUBMITTED';
+      if (appStatusFilter === 'UNDER_JURY_REVIEW') return app.status === 'UNDER_JURY_REVIEW';
+      if (appStatusFilter === 'JURY') return app.status === 'JURY_APPROVED' || app.status?.startsWith('JURY');
+      if (appStatusFilter === 'PANEL_CHAIR') return app.status?.startsWith('PANEL');
+      if (appStatusFilter === 'REJECTED') return app.status?.endsWith('_REJECTED') || ['VALIDATOR_REJECTED', 'JURY_REJECTED', 'PANEL_REJECTED'].includes(app.status);
+      return true;
+    })
+    .sort((a, b) => {
+      const dateA = new Date(a.submittedAt || a.submitted_at || a.createdAt || a.created_at || 0).getTime();
+      const dateB = new Date(b.submittedAt || b.submitted_at || b.createdAt || b.created_at || 0).getTime();
+      if (dateB !== dateA) return dateB - dateA;
+      return (Number(b.id) || 0) - (Number(a.id) || 0);
+    });
 
   const displayedJuryMembers = useMemo(() => {
     const juryOnly = panelMembers.filter(m => {
@@ -479,9 +481,7 @@ const AdminPortal = () => {
     });
     const baseList = juryOnly.length > 0 ? juryOnly : panelMembers;
 
-    if (juryCategoryFilter === 'ALL') return baseList;
-
-    return baseList.filter(m => {
+    const filtered = juryCategoryFilter === 'ALL' ? [...baseList] : baseList.filter(m => {
       const cat = m.category || m.Category;
       if (cat && isCategoryMatch(cat, juryCategoryFilter)) return true;
 
@@ -507,6 +507,14 @@ const AdminPortal = () => {
       }
 
       return false;
+    });
+
+    // Keep newly added/updated jury members at the top (DESC order)
+    return filtered.sort((a, b) => {
+      const dateA = new Date(a.createdAt || a.created_at || 0).getTime();
+      const dateB = new Date(b.createdAt || b.created_at || 0).getTime();
+      if (dateB !== dateA) return dateB - dateA;
+      return (Number(b.id) || 0) - (Number(a.id) || 0);
     });
   }, [panelMembers, juryCategoryFilter, evalReport, apps]);
 
@@ -548,25 +556,15 @@ const AdminPortal = () => {
     return `${String(reviewedCount).padStart(2, '0')}/${String(totalCount).padStart(2, '0')}`;
   };
 
-  const downloadJuryCSV = () => {
-    const headers = ['S. No.', 'Name', 'Email', 'Role / Designation', 'Category', 'Evaluation Status'];
-    const rows = displayedJuryMembers.map((m, idx) => [
-      String(idx + 1).padStart(2, '0'),
-      m.name,
-      m.email || '—',
-      m.role || '—',
-      m.category || m.Category || '—',
-      getEvaluationStatus(m)
-    ]);
-    const csvContent = "data:text/csv;charset=utf-8,"
-      + [headers.join(','), ...rows.map(e => e.map(val => `"${val}"`).join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `OPPI_Annual_Awards_Jury_Members_${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+  const downloadJuryExcel = async () => {
+    try {
+      await exportJuryMembersExcel(displayedJuryMembers, getEvaluationStatus);
+      setSuccess('Jury members Excel report downloaded successfully.');
+      setTimeout(() => setSuccess(''), 3500);
+    } catch (err) {
+      console.error('Failed to export Jury Members Excel:', err);
+      setError('Failed to export Jury Members Excel file.');
+    }
   };
 
   const handleAppFilterChange = (filter) => {
@@ -581,16 +579,23 @@ const AdminPortal = () => {
     setShowUserFilterDropdown(false);
   };
 
-  const displayedWinners = pastWinners.filter(w => {
-    if (winnerFilterYear !== 'ALL') {
-      const matchYear = (w.yearStr && w.yearStr === winnerFilterYear) || (String(w.year) === String(winnerFilterYear));
-      if (!matchYear) return false;
-    }
-    if (winnerFilterCategory !== 'ALL') {
-      if (!isCategoryMatch(w.category, winnerFilterCategory)) return false;
-    }
-    return true;
-  });
+  const displayedWinners = pastWinners
+    .filter(w => {
+      if (winnerFilterYear !== 'ALL') {
+        const matchYear = (w.yearStr && w.yearStr === winnerFilterYear) || (String(w.year) === String(winnerFilterYear));
+        if (!matchYear) return false;
+      }
+      if (winnerFilterCategory !== 'ALL') {
+        if (!isCategoryMatch(w.category, winnerFilterCategory)) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const dateA = new Date(a.createdAt || a.created_at || 0).getTime();
+      const dateB = new Date(b.createdAt || b.created_at || 0).getTime();
+      if (dateB !== dateA) return dateB - dateA;
+      return (Number(b.id) || 0) - (Number(a.id) || 0);
+    });
 
   const availableWinnerYears = Array.from(new Set(pastWinners.map(w => w.yearStr || String(w.year)).filter(Boolean)));
   if (!availableWinnerYears.includes('2025-2026')) availableWinnerYears.unshift('2025-2026');
@@ -1066,6 +1071,16 @@ const AdminPortal = () => {
   };
 
   // Panel Member CRUD Handlers
+  const getNextSortOrderForType = (typeStr = 'JURY') => {
+    const normalizedType = (typeStr || 'JURY').toUpperCase();
+    const matching = panelMembers.filter(m => {
+      const t = (m.type || m.Type || '').toUpperCase();
+      if (normalizedType === 'JURY') return t === 'JURY' || t === 'JURY_MEMBER';
+      return t === normalizedType;
+    });
+    return matching.length + 1;
+  };
+
   const handleOpenCreateForm = () => {
     setEditingMember(null);
     setPanelName('');
@@ -1073,7 +1088,7 @@ const AdminPortal = () => {
     setPanelType('JURY');
     setPanelCategory(juryCategoryFilter !== 'ALL' ? juryCategoryFilter : ANNUAL_AWARD_CATEGORIES[0]);
     setPanelImagePath('');
-    setPanelSortOrder(panelMembers.length + 1);
+    setPanelSortOrder(getNextSortOrderForType('JURY'));
     setPanelEmail('');
     setPanelPassword('');
     setShowPanelPassword(false);
@@ -1133,6 +1148,14 @@ const AdminPortal = () => {
     }
     if (!panelEmail || !panelEmail.trim()) {
       validationErrors.email = 'Email ID is required.';
+    } else {
+      const emailLower = panelEmail.trim().toLowerCase();
+      const duplicateInPanel = panelMembers.some(
+        m => m.id !== editingMember?.id && m.email && m.email.trim().toLowerCase() === emailLower
+      );
+      if (duplicateInPanel) {
+        validationErrors.email = 'This email is already assigned to another member. Email must be unique.';
+      }
     }
     if (!panelImagePath || !panelImagePath.trim()) {
       validationErrors.image = 'Photo upload is required.';
@@ -1180,7 +1203,12 @@ const AdminPortal = () => {
       setPanelMembers(updatedList || []);
     } catch (err) {
       console.error('Failed to save panel member:', err);
-      setError(err.message || 'Failed to save panel member details.');
+      const errMsg = err.message || 'Failed to save panel member details.';
+      if (errMsg.toLowerCase().includes('email')) {
+        setFieldErrors(prev => ({ ...prev, email: errMsg }));
+      } else {
+        setError(errMsg);
+      }
     } finally {
       setLoading(false);
     }
@@ -1256,6 +1284,9 @@ const AdminPortal = () => {
     }
     if (!winnerYearStr || !winnerYearStr.trim()) {
       validationErrors.yearStr = 'Award Year / Session is required (e.g. 2025-2026).';
+    }
+    if (!editingWinner && (!winnerImagePath || !winnerImagePath.trim())) {
+      validationErrors.image = 'Winner photo upload is required.';
     }
 
     if (Object.keys(validationErrors).length > 0) {
@@ -1542,16 +1573,28 @@ const AdminPortal = () => {
                     paginatedRegistrationRows.map((row) => (
                       <tr key={row.rowKey}>
                         <td>{renderDateTimeCell(row.dateTime)}</td>
-                        <td className="id-col" style={{ whiteSpace: 'nowrap' }}>
-                          {row.appId !== '—' ? (
-                            <span className="app-id-chip">{row.appId}</span>
+                        <td className="id-col">
+                          {row.appIds && row.appIds.length > 0 ? (
+                            <div className="app-id-chip-list" title={row.appIds.join(', ')}>
+                              {row.appIds.map(idStr => (
+                                <span key={idStr} className="app-id-chip">{idStr}</span>
+                              ))}
+                            </div>
                           ) : '—'}
                         </td>
                         <td style={{ maxWidth: '155px' }}>{row.organisation}</td>
                         <td className="bold-text" style={{ maxWidth: '140px' }}>{row.fullName}</td>
                         <td className="email-text" style={{ maxWidth: '205px' }}>{row.email}</td>
                         <td style={{ whiteSpace: 'nowrap' }}>{row.mobile}</td>
-                        <td style={{ minWidth: '170px', maxWidth: '250px', fontSize: '0.8rem' }}>{row.category}</td>
+                        <td>
+                          {row.categories && row.categories.length > 0 ? (
+                            <div className="reg-category-list" title={row.categories.join(', ')}>
+                              {row.categories.map((cat, cIdx) => (
+                                <span key={cIdx} className="reg-category-item">{cat}</span>
+                              ))}
+                            </div>
+                          ) : '—'}
+                        </td>
                       </tr>
                     ))
                   )}
@@ -1875,7 +1918,7 @@ const AdminPortal = () => {
                   <span>Add Member</span>
                 </button>
 
-                <button className="btn-download-cyan" onClick={downloadJuryCSV} title="Download Jury Members CSV">
+                <button className="btn-download-cyan" onClick={downloadJuryExcel} title="Download Jury Members Excel">
                   <span>DOWNLOAD</span>
                   <Download size={14} />
                 </button>
@@ -2072,11 +2115,15 @@ const AdminPortal = () => {
                             {w.organisation || '—'}
                           </td>
                           <td style={{ textAlign: 'center' }}>
-                            <img
-                              src={getResolvedImage(w.imagePath, 'WINNER')}
-                              alt={w.organisation || 'Past Winner'}
-                              style={{ width: '48px', height: '32px', borderRadius: '4px', objectFit: 'cover', border: '1px solid #cbd5e1', verticalAlign: 'middle' }}
-                            />
+                            {w.imagePath && String(w.imagePath).trim() ? (
+                              <img
+                                src={getResolvedImage(w.imagePath, 'WINNER')}
+                                alt={w.organisation || 'Past Winner'}
+                                style={{ width: '48px', height: '32px', borderRadius: '4px', objectFit: 'cover', border: '1px solid #cbd5e1', verticalAlign: 'middle' }}
+                              />
+                            ) : (
+                              <span style={{ fontSize: '11px', color: '#94a3b8', fontWeight: 600 }}>No Photo</span>
+                            )}
                           </td>
                           <td style={{ fontSize: '13px', color: '#1e293b', fontWeight: '500' }}>
                             {w.category}
@@ -2662,11 +2709,29 @@ const AdminPortal = () => {
                 <div className="modal-form-row">
                   <div className="modal-form-group">
                     <label>Award Category <span className="req">*</span></label>
-                    <select value={winnerCategory} onChange={(e) => setWinnerCategory(e.target.value)}>
-                      {ANNUAL_AWARD_CATEGORIES.map(cat => (
-                        <option key={cat} value={cat}>{cat}</option>
-                      ))}
-                    </select>
+                    {(() => {
+                      const selectedApp = selectedExistingApplicant
+                        ? apps.find(a => String(a.Id || a.id) === String(selectedExistingApplicant))
+                        : null;
+                      const lockedCat = selectedApp?.category?.trim() || '';
+                      const allowedCategories = lockedCat ? [lockedCat] : ANNUAL_AWARD_CATEGORIES;
+                      return (
+                        <>
+                          <select
+                            value={lockedCat || winnerCategory}
+                            onChange={(e) => setWinnerCategory(e.target.value)}
+                            disabled={Boolean(lockedCat)}
+                          >
+                            {allowedCategories.map(cat => (
+                              <option key={cat} value={cat}>{cat}</option>
+                            ))}
+                          </select>
+                          {lockedCat && (
+                            <span className="field-hint-text">Locked to the selected applicant&apos;s nominated category.</span>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
 
                   <div className={`modal-form-group ${fieldErrors.yearStr ? 'has-error' : ''}`}>
@@ -2726,8 +2791,8 @@ const AdminPortal = () => {
                 </div>
 
                 <div className="modal-form-row">
-                  <div className="modal-form-group full-width">
-                    <label>Upload Photo</label>
+                  <div className={`modal-form-group full-width ${fieldErrors.image ? 'has-error' : ''}`}>
+                    <label>Upload Photo {!editingWinner && <span className="req">*</span>}</label>
                     <div className="modal-file-upload-wrapper">
                       <Upload size={18} style={{ color: '#0284c7', marginBottom: '4px' }} />
                       <span style={{ fontSize: '0.8rem', fontWeight: '700', color: '#475569' }}>
@@ -2740,6 +2805,7 @@ const AdminPortal = () => {
                         className="modal-file-input"
                       />
                     </div>
+                    {fieldErrors.image && <span className="field-error-message">⚠️ {fieldErrors.image}</span>}
                   </div>
                 </div>
 
