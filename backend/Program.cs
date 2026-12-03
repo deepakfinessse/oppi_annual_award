@@ -740,7 +740,7 @@ static string ResolveFrontendUrl(HttpContext ctx, IConfiguration config)
         return refererUri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
     }
 
-    return (config["FrontendUrl"] ?? "https://oppi.nivyam.com").TrimEnd('/');
+    return (config["FrontendUrl"] ?? "https://annualawards.indiaoppi.com").TrimEnd('/');
 }
 
 
