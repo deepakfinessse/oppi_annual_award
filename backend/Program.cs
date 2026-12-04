@@ -18,6 +18,7 @@ Log.Logger = new LoggerConfiguration()
 
 try {
 var builder = WebApplication.CreateBuilder(args);
+builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
 builder.Host.UseSerilog();
 
 var connStr = builder.Configuration.GetConnectionString("DefaultConnection") ?? Environment.GetEnvironmentVariable("DB_CONNECTION") ?? throw new Exception("DB_CONNECTION missing");
