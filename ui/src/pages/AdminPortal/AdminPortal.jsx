@@ -386,62 +386,77 @@ const AdminPortal = () => {
     });
   };
 
-  // Build registration rows: strictly 1 row per registered user (newest first)
-  const registrationRows = users
-    .filter(u => {
-      if (u.role?.toUpperCase() !== 'USER') return false;
+  // Build registration rows: each nomination application (App ID) as a separate entry (newest first),
+  // or one row with '—' if a registered user has not created any application yet.
+  const registrationRows = [];
+  users.forEach(u => {
+    if (u.role?.toUpperCase() !== 'USER') return;
 
-      const userApps = getUserApps(u);
-      const org = u.organisation || userApps[0]?.company || userApps[0]?.institute_name || '';
+    const userApps = getUserApps(u);
+    const hasSubmitted = userApps.some(app => app.status && app.status !== 'DRAFT');
+    const status = userApps.length === 0 ? 'REGISTERED' : (hasSubmitted ? 'SUBMITTED' : 'DRAFT');
 
-      if (userOrgFilter !== 'ALL' && !isOrgMatch(org, userOrgFilter)) return false;
-
-      if (userCategoryFilter !== 'ALL') {
-        const hasCat = userApps.some(app => isCategoryMatch(app.category, userCategoryFilter));
-        if (!hasCat) return false;
+    if (userFilter !== 'ALL') {
+      if (userFilter === 'REGISTERED' || userFilter === 'NEW') {
+        if (status !== 'REGISTERED') return;
+      } else if (status !== userFilter) {
+        return;
       }
+    }
 
-      const hasSubmitted = userApps.some(app => app.status && app.status !== 'DRAFT');
-      const status = userApps.length === 0 ? 'REGISTERED' : (hasSubmitted ? 'SUBMITTED' : 'DRAFT');
+    const fullName = `${u.firstName || ''} ${u.lastName || ''}`.trim() || '—';
+    const baseOrg = u.organisation || userApps[0]?.company || userApps[0]?.institute_name || '—';
+    const baseMobile = u.mobile || userApps[0]?.applicant_mobile || userApps[0]?.user_mobile || userApps[0]?.mobile || '—';
+    const baseDate = u.createdAt || u.created_at;
 
-      if (userFilter === 'ALL') return true;
-      if (userFilter === 'REGISTERED' || userFilter === 'NEW') return status === 'REGISTERED';
-      return status === userFilter;
-    })
-    .sort((a, b) => {
-      const dateA = new Date(a.createdAt || a.created_at || 0).getTime();
-      const dateB = new Date(b.createdAt || b.created_at || 0).getTime();
-      if (dateB !== dateA) return dateB - dateA;
-      return (Number(b.id) || 0) - (Number(a.id) || 0);
-    })
-    .map(u => {
-      const userApps = getUserApps(u);
-      const appIds = userApps.map(a => `#${String(a.id).padStart(2, '0')}`);
-      const fullName = `${u.firstName || ''} ${u.lastName || ''}`.trim() || '—';
-      const organisation = u.organisation || userApps[0]?.company || userApps[0]?.institute_name || '—';
-      const mobile = u.mobile || userApps[0]?.applicant_mobile || userApps[0]?.user_mobile || userApps[0]?.mobile || '—';
+    if (userApps.length === 0) {
+      if (userOrgFilter !== 'ALL' && !isOrgMatch(baseOrg, userOrgFilter)) return;
+      if (userCategoryFilter !== 'ALL') return;
 
-      const validCategories = Array.from(new Set(userApps.map(a => a.category?.trim()).filter(Boolean)));
-      let displayedCategories = validCategories;
-      if (validCategories.length > 0 && userCategoryFilter !== 'ALL') {
-        const matched = validCategories.filter(c => isCategoryMatch(c, userCategoryFilter));
-        displayedCategories = matched.length > 0 ? matched : validCategories;
-      }
-
-      return {
+      registrationRows.push({
         rowKey: `user-${u.id}`,
+        sortId: Number(u.id) || 0,
         user: u,
-        dateTime: u.createdAt || u.created_at,
-        appIds,
-        appId: appIds.length > 0 ? appIds.join(', ') : '—',
-        organisation,
+        app: null,
+        dateTime: baseDate,
+        appId: '—',
+        organisation: baseOrg,
         fullName,
         email: u.email || '—',
-        mobile,
-        categories: displayedCategories,
-        category: displayedCategories.length > 0 ? displayedCategories.join(', ') : '—'
-      };
-    });
+        mobile: baseMobile,
+        category: '—'
+      });
+    } else {
+      userApps.forEach(app => {
+        const rowOrg = u.organisation || app.company || app.institute_name || app.instituteName || '—';
+        const rowCategory = app.category?.trim() || '—';
+
+        if (userOrgFilter !== 'ALL' && !isOrgMatch(rowOrg, userOrgFilter)) return;
+        if (userCategoryFilter !== 'ALL' && !isCategoryMatch(rowCategory, userCategoryFilter)) return;
+
+        registrationRows.push({
+          rowKey: `user-${u.id}-app-${app.id}`,
+          sortId: Number(app.id) || 0,
+          user: u,
+          app,
+          dateTime: app.createdAt || app.created_at || baseDate,
+          appId: `#${String(app.id).padStart(2, '0')}`,
+          organisation: rowOrg,
+          fullName: fullName !== '—' ? fullName : (app.applicant_name || app.user_name || '—'),
+          email: u.email || app.applicant_email || app.user_email || '—',
+          mobile: u.mobile || app.applicant_mobile || app.user_mobile || app.mobile || '—',
+          category: rowCategory
+        });
+      });
+    }
+  });
+
+  registrationRows.sort((a, b) => {
+    const dateA = new Date(a.dateTime || 0).getTime();
+    const dateB = new Date(b.dateTime || 0).getTime();
+    if (dateB !== dateA) return dateB - dateA;
+    return (b.sortId || 0) - (a.sortId || 0);
+  });
 
   const ANNUAL_AWARD_CATEGORIES = AWARD_CATEGORIES;
 
@@ -498,6 +513,7 @@ const AdminPortal = () => {
           ? ej.userIds.map(Number)
           : (ej?.userId ? [Number(ej.userId)] : (ej?.id ? [Number(ej.id)] : ((m.user_id || m.userId) ? [Number(m.user_id || m.userId)] : [])));
         const reviewedInCat = evalReport.reviews.some(r => {
+          if (r.is_draft || r.isDraft) return false;
           if (!juryIdList.includes(Number(r.jury_id))) return false;
           const targetApp = apps.find(a => Number(a.id) === Number(r.application_id)) ||
                             evalReport?.applications?.find(a => Number(a.id) === Number(r.application_id));
@@ -536,19 +552,28 @@ const AdminPortal = () => {
 
     let reviewedCount = 0;
     if (evalReport?.reviews && Array.isArray(evalReport.reviews)) {
-      reviewedCount = evalReport.reviews.filter(r => {
-        if (!juryIdList.includes(Number(r.jury_id))) return false;
-        if (!targetCategory) return true;
+      const completedAppIds = new Set();
+      evalReport.reviews.forEach(r => {
+        // Count ONLY finalized/submitted evaluations (exclude draft scores)
+        if (r.is_draft || r.isDraft) return;
+        if (!juryIdList.includes(Number(r.jury_id))) return;
         const targetApp = apps.find(a => Number(a.id) === Number(r.application_id)) ||
                           evalReport?.applications?.find(a => Number(a.id) === Number(r.application_id));
-        return targetApp && isCategoryMatch(targetApp.category, targetCategory);
-      }).length;
+        if (!targetApp || targetApp.status === 'DRAFT') return;
+        if (!targetCategory || isCategoryMatch(targetApp.category, targetCategory)) {
+          completedAppIds.add(Number(r.application_id));
+        }
+      });
+      reviewedCount = completedAppIds.size;
     } else {
       reviewedCount = categoryApps.filter(a => 
-        a.jury_reviews?.some(r => 
-          (r.jury_email && member.email && r.jury_email.toLowerCase() === member.email.toLowerCase()) || 
-          (r.jury_name && member.name && r.jury_name.toLowerCase() === member.name.toLowerCase()) ||
-          (juryIdList.length > 0 && juryIdList.includes(Number(r.jury_id)))
+        a.jury_reviews?.some(r =>
+          !r.isDraft &&
+          !r.is_draft && (
+            (r.jury_email && member.email && r.jury_email.toLowerCase() === member.email.toLowerCase()) || 
+            (r.jury_name && member.name && r.jury_name.toLowerCase() === member.name.toLowerCase()) ||
+            (juryIdList.length > 0 && juryIdList.includes(Number(r.jury_id)))
+          )
         )
       ).length;
     }
@@ -679,7 +704,12 @@ const AdminPortal = () => {
     });
   }, [evalJuries, evalCategoryFilter, evalReport, apps]);
 
-  const candidateApps = apps.filter(a => a.status !== 'DRAFT');
+  // Only show applications that have been fully scored by all assigned juries (JURY_APPROVED / PANEL_APPROVED).
+  // Applications still under UNDER_JURY_REVIEW or SUBMITTED must not appear in Final Evaluation and Ranking.
+  const candidateApps = apps.filter(a => {
+    const s = (a.status || '').toUpperCase();
+    return s === 'JURY_APPROVED' || s === 'PANEL_APPROVED';
+  });
 
   const processedEvalItems = candidateApps.map((app, idx) => {
     const scores = {};
@@ -830,7 +860,7 @@ const AdminPortal = () => {
     }
   ];
 
-  const effectiveRankingItems = processedEvalItems.length > 0 ? processedEvalItems : demoRankingRows;
+  const effectiveRankingItems = processedEvalItems;
 
   const evaluationRankingList = effectiveRankingItems.filter(item => {
     if (evalCategoryFilter !== 'ALL' && !isCategoryMatch(item.category, evalCategoryFilter)) return false;
@@ -1573,28 +1603,16 @@ const AdminPortal = () => {
                     paginatedRegistrationRows.map((row) => (
                       <tr key={row.rowKey}>
                         <td>{renderDateTimeCell(row.dateTime)}</td>
-                        <td className="id-col">
-                          {row.appIds && row.appIds.length > 0 ? (
-                            <div className="app-id-chip-list" title={row.appIds.join(', ')}>
-                              {row.appIds.map(idStr => (
-                                <span key={idStr} className="app-id-chip">{idStr}</span>
-                              ))}
-                            </div>
+                        <td className="id-col" style={{ whiteSpace: 'nowrap' }}>
+                          {row.appId !== '—' ? (
+                            <span className="app-id-chip">{row.appId}</span>
                           ) : '—'}
                         </td>
                         <td style={{ maxWidth: '155px' }}>{row.organisation}</td>
                         <td className="bold-text" style={{ maxWidth: '140px' }}>{row.fullName}</td>
                         <td className="email-text" style={{ maxWidth: '205px' }}>{row.email}</td>
                         <td style={{ whiteSpace: 'nowrap' }}>{row.mobile}</td>
-                        <td>
-                          {row.categories && row.categories.length > 0 ? (
-                            <div className="reg-category-list" title={row.categories.join(', ')}>
-                              {row.categories.map((cat, cIdx) => (
-                                <span key={cIdx} className="reg-category-item">{cat}</span>
-                              ))}
-                            </div>
-                          ) : '—'}
-                        </td>
+                        <td style={{ minWidth: '170px', maxWidth: '250px', fontSize: '0.8rem' }}>{row.category}</td>
                       </tr>
                     ))
                   )}

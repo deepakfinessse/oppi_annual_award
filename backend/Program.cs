@@ -1875,8 +1875,8 @@ api.MapGet("/admin/applications", async (HttpContext ctx, InnovationDbContext db
             brief_description = pInfo?.CompanyBrief ?? "",
             has_validator_review = db.ValidatorReviews.Any(vr => vr.ApplicationId == a.Id && !vr.IsDraft),
             validator_score = db.ValidatorReviews.Where(vr => vr.ApplicationId == a.Id && !vr.IsDraft).Average(vr => (double?)vr.WeightedScore) ?? 0.0,
-            jury_approval_count = db.JuryReviews.Count(jr => jr.ApplicationId == a.Id),
-            average_score = db.JuryReviews.Where(jr => jr.ApplicationId == a.Id).Average(jr => (double?)jr.WeightedScore) ?? 0.0
+            jury_approval_count = db.JuryReviews.Count(jr => jr.ApplicationId == a.Id && !jr.IsDraft),
+            average_score = db.JuryReviews.Where(jr => jr.ApplicationId == a.Id && !jr.IsDraft).Average(jr => (double?)jr.WeightedScore) ?? 0.0
         };
     }).ToList();
 
@@ -1898,7 +1898,7 @@ api.MapGet("/admin/panel-chair-report", async (HttpContext ctx, InnovationDbCont
         var appDetails = await db.ApplicationDetails.ToListAsync();
         var applicantDetails = await db.ApplicantDetails.ToListAsync();
         var personalInfos = await db.PersonalInfos.ToListAsync();
-        var allReviews = await db.JuryReviews.ToListAsync();
+        var allReviews = await db.JuryReviews.Where(jr => !jr.IsDraft).ToListAsync();
 
         var panelJuries = allPanelMembers
             .Where(pm => !string.IsNullOrEmpty(pm.Type) && pm.Type.Trim().Equals("JURY", StringComparison.OrdinalIgnoreCase))
