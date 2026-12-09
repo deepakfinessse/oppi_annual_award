@@ -378,9 +378,9 @@ using (var scope = app.Services.CreateScope())
     };
 
     // Ensure Admin account exists
-    if (!db2.Users.Any(u => u.Email == "admin@nivyam.com"))
+    if (!db2.Users.Any(u => u.Email == "clara.rodricks@indiaoppi.com"))
     {
-        db2.Users.Add(new User { FirstName = "Admin", LastName = "User", Email = "admin@nivyam.com", PasswordHash = BCrypt.Net.BCrypt.HashPassword("Password123!"), Role = "ADMIN", CreatedAt = DateTime.UtcNow });
+        db2.Users.Add(new User { FirstName = "Admin", LastName = "User", Email = "clara.rodricks@indiaoppi.com", PasswordHash = BCrypt.Net.BCrypt.HashPassword("Password123!"), Role = "ADMIN", CreatedAt = DateTime.UtcNow });
     }
 
     // Sync Users table and PanelMembers table

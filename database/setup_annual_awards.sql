@@ -337,7 +337,7 @@ SET FOREIGN_KEY_CHECKS = 1;
 -- ==========================================================
 INSERT INTO `users` (`id`, `title`, `first_name`, `middle_name`, `last_name`, `dob`, `gender`, `email`, `mobile`, `Organisation`, `password_hash`, `role`, `is_active`, `is_deleted`, `created_at`)
 VALUES
-(1, NULL, 'Admin', NULL, 'User', NULL, NULL, 'admin@nivyam.com', NULL, 'OPPI Secretariat', '$2a$11$f5acaViWtp0xZm2iISBYwuAFbYutYdFH73l0njm3MR8M5z/P4xk/i', 'ADMIN', 1, 0, NOW()),
+(1, NULL, 'Admin', NULL, 'User', NULL, NULL, 'clara.rodricks@indiaoppi.com', NULL, 'OPPI Secretariat', '$2a$11$f5acaViWtp0xZm2iISBYwuAFbYutYdFH73l0njm3MR8M5z/P4xk/i', 'ADMIN', 1, 0, NOW()),
 (2, NULL, 'Validator', NULL, 'User', NULL, NULL, 'validator@nivyam.com', NULL, 'Evaluation Committee', '$2a$11$rX4Zlp7KztgGmCcgomCGYOLVfvHMZGzAJHnGC./axZ/Jsi9d2CjH2', 'VALIDATOR', 1, 0, NOW()),
 (3, NULL, 'Jury', NULL, 'User', NULL, NULL, 'jury@nivyam.com', NULL, 'Awards Jury', '$2a$11$3NNiTVDQEmQVEm7eqVD8vOmnDeAOoOf1UmVQp1XsFw0WWFv2CCOoO', 'JURY', 1, 0, NOW()),
 (4, NULL, 'PanelChair', NULL, 'User', NULL, NULL, 'panelchair@nivyam.com', NULL, 'Panel Jury Chair', '$2a$11$UA82Z9eu1cqU1UsOxEbJi.2e1GVHumnSCE9b7kR4gockgBOwHWuYi', 'PANEL_CHAIR', 1, 0, NOW())
