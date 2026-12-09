@@ -1,3 +1,5 @@
+import { encryptAuthPayload } from './cryptoPayload';
+
 //export const BASE_URL = import.meta.env.VITE_API_URL || 'https://annualawards.indiaoppi.com/api';
 export const BASE_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -38,12 +40,14 @@ const handle = async (res) => {
 };
 
 // ── Auth ────────────────────────────────────────────────────────────────
-export const login = (email, password, captchaId, captchaAnswer) =>
-  fetch(`${BASE_URL}/auth/login`, {
+export const login = async (email, password, captchaId, captchaAnswer) => {
+  const payload = await encryptAuthPayload({ email, password });
+  return fetch(`${BASE_URL}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password, captchaId, captchaAnswer }),
+    body: JSON.stringify({ payload, captchaId, captchaAnswer }),
   }).then(handle);
+};
 
 export const getCaptcha = () =>
   fetch(`${BASE_URL}/auth/captcha`).then(handle);
@@ -72,12 +76,14 @@ export const resetPassword = (email, token, newPassword, captchaId, captchaAnswe
     body: JSON.stringify({ email, token, newPassword, captchaId, captchaAnswer }),
   }).then(handle);
 
-export const changePassword = (oldPassword, newPassword, captchaId, captchaAnswer) =>
-  fetch(`${BASE_URL}/auth/change-password`, {
+export const changePassword = async (oldPassword, newPassword, captchaId, captchaAnswer) => {
+  const payload = await encryptAuthPayload({ Old_Password: oldPassword, New_Password: newPassword });
+  return fetch(`${BASE_URL}/auth/change-password`, {
     method: 'POST',
     headers: getHeaders(),
-    body: JSON.stringify({ Old_Password: oldPassword, New_Password: newPassword, captchaId, captchaAnswer }),
+    body: JSON.stringify({ payload, captchaId, captchaAnswer }),
   }).then(handle);
+};
 
 export const logout = () =>
   fetch(`${BASE_URL}/auth/logout`, {
@@ -96,6 +102,16 @@ export const getMySubmissions = () =>
   fetch(`${BASE_URL}/application/my-submissions`, {
     headers: getHeaders(),
   }).then(handle);
+
+export const getCompanySubmittedCategories = (company = '', excludeAppId = null) => {
+  const params = new URLSearchParams();
+  if (company && company.trim()) params.set('company', company.trim());
+  if (excludeAppId) params.set('excludeAppId', String(excludeAppId));
+  const qs = params.toString();
+  return fetch(`${BASE_URL}/application/submitted-categories${qs ? `?${qs}` : ''}`, {
+    headers: getHeaders(),
+  }).then(handle);
+};
 
 export const deleteMyApplication = (appId) =>
   fetch(`${BASE_URL}/application/${appId}`, {

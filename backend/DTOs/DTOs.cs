@@ -18,8 +18,9 @@ public class RegisterDto
 
 public class LoginDto
 {
-    public string Email { get; set; } = null!;
-    public string Password { get; set; } = null!;
+    public string? Email { get; set; }
+    public string? Password { get; set; }
+    public string? Payload { get; set; }
     public string? CaptchaId { get; set; }
     public string? CaptchaAnswer { get; set; }
 }
@@ -45,8 +46,9 @@ public class ForgotPasswordDto
 
 public class ChangePasswordDto
 {
-    public string Old_Password { get; set; } = null!;
-    public string New_Password { get; set; } = null!;
+    public string? Old_Password { get; set; }
+    public string? New_Password { get; set; }
+    public string? Payload { get; set; }
     public string? CaptchaId { get; set; }
     public string? CaptchaAnswer { get; set; }
 }

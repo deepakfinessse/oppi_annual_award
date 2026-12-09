@@ -65,7 +65,9 @@ const applyExcelStyling = (worksheet, titleText, headers, rowsData) => {
         wrapText: true
       };
 
-      if (isNumber) {
+      if (h.numFmt) {
+        cell.numFmt = h.numFmt;
+      } else if (isNumber) {
         cell.numFmt = Number.isInteger(val) ? '0' : '0.00';
       }
 
@@ -211,14 +213,44 @@ const REGISTRATION_HEADERS = [
 ];
 
 /**
- * Export Registered Users Tracking Sheet
+ * Export Registered Users Tracking Sheet (one row per App ID)
  */
-export const exportRegistrationsExcel = async (users = [], apps = []) => {
+export const exportRegistrationsExcel = async (items = [], apps = []) => {
   const workbook = new ExcelJS.Workbook();
   const title = 'OPPI Annual Awards — Registered Members Tracking';
   const worksheet = workbook.addWorksheet('Registrations');
 
-  const rows = users.map((u) => {
+  const formatRegDate = (rawDate) => {
+    if (!rawDate) return '—';
+    try {
+      let str = String(rawDate).trim();
+      if (!str.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(str)) str = str.replace(' ', 'T') + 'Z';
+      const d = new Date(str);
+      if (!isNaN(d.getTime())) {
+        return d.toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' });
+      }
+    } catch (e) {}
+    return '—';
+  };
+
+  const rows = [];
+  items.forEach((item) => {
+    // Support pre-expanded registrationRows (one row per App ID)
+    if (item && 'rowKey' in item) {
+      rows.push({
+        registeredAt: formatRegDate(item.dateTime),
+        appId: item.appId || '—',
+        company: item.organisation || '—',
+        name: item.fullName || '—',
+        email: item.email || '—',
+        mobile: item.mobile || '—',
+        category: item.category || '—'
+      });
+      return;
+    }
+
+    // Fallback: expand raw user objects into one row per App ID
+    const u = item;
     const userEmail = (u.email || '').toLowerCase().trim();
     const userId = u.id || u.Id;
     const userApps = apps.filter(a => {
@@ -228,36 +260,31 @@ export const exportRegistrationsExcel = async (users = [], apps = []) => {
       const matchesUserId = userId && (a.user_id || a.UserId) && String(a.user_id || a.UserId) === String(userId);
       return matchesEmail || matchesUserId;
     });
-    const validCats = Array.from(new Set(userApps.map(a => a.category?.trim()).filter(Boolean)));
-    const category = validCats.length > 0 ? validCats.join(', ') : '—';
-    const company = u.organisation || userApps[0]?.company || userApps[0]?.institute_name || '—';
+    const fullName = `${u.firstName || ''} ${u.lastName || ''}`.trim() || '—';
 
-    let regDate = '—';
-    const rawDate = u.createdAt || u.created_at;
-    if (rawDate) {
-      try {
-        let str = String(rawDate).trim();
-        if (!str.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(str)) str = str.replace(' ', 'T') + 'Z';
-        const d = new Date(str);
-        if (!isNaN(d.getTime())) {
-          regDate = d.toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' });
-        }
-      } catch (e) {}
+    if (userApps.length === 0) {
+      rows.push({
+        registeredAt: formatRegDate(u.createdAt || u.created_at),
+        appId: '—',
+        company: u.organisation || '—',
+        name: fullName,
+        email: u.email || '—',
+        mobile: u.mobile || '—',
+        category: '—'
+      });
+    } else {
+      userApps.forEach(a => {
+        rows.push({
+          registeredAt: formatRegDate(a.createdAt || a.created_at || u.createdAt || u.created_at),
+          appId: `#${String(a.id).padStart(2, '0')}`,
+          company: u.organisation || a.company || a.institute_name || a.instituteName || '—',
+          name: fullName !== '—' ? fullName : (a.applicant_name || a.user_name || '—'),
+          email: u.email || a.applicant_email || a.user_email || '—',
+          mobile: u.mobile || a.applicant_mobile || a.user_mobile || a.mobile || '—',
+          category: a.category?.trim() || '—'
+        });
+      });
     }
-
-    const appDisplayId = userApps.length > 0 
-      ? userApps.map(a => `#${String(a.id).padStart(2, '0')}`).join(', ') 
-      : '—';
-
-    return {
-      registeredAt: regDate,
-      appId: appDisplayId,
-      company,
-      name: `${u.firstName || ''} ${u.lastName || ''}`.trim() || '—',
-      email: u.email || '—',
-      mobile: u.mobile || userApps[0]?.applicant_mobile || userApps[0]?.user_mobile || userApps[0]?.mobile || '—',
-      category
-    };
   });
 
   applyExcelStyling(worksheet, title, REGISTRATION_HEADERS, rows);
@@ -330,6 +357,100 @@ export const exportJuryApplicationsExcel = async (apps = [], type = 'SCORED', us
 
   const dateStr = new Date().toISOString().split('T')[0];
   const fileName = `Jury_${type}_Applications_${dateStr}.xlsx`;
+  await downloadWorkbook(workbook, fileName);
+};
+
+/**
+ * Export Jury Portal Applications matching exact Jury Dashboard Table columns & values
+ * filtered by active status tab (All / Pending / Completed) and selected category.
+ */
+export const exportJuryPortalExcel = async (
+  apps = [],
+  activeTab = 'ALL',
+  categoryFormatter = null,
+  selectedCategory = 'ALL'
+) => {
+  const workbook = new ExcelJS.Workbook();
+  const tabLabel = activeTab === 'PENDING' ? 'Pending' : activeTab === 'COMPLETED' ? 'Completed' : 'All';
+  const catLabel = selectedCategory && selectedCategory !== 'ALL' ? selectedCategory : 'All Categories';
+  const title = `OPPI Annual Awards — Jury Applications (${tabLabel} | ${catLabel})`;
+  const worksheet = workbook.addWorksheet(`Jury ${tabLabel} Apps`);
+
+  const headers = [
+    { header: 'App ID', key: 'appId', width: 14, align: 'center', numFmt: '@' },
+    { header: 'Applicant Name', key: 'applicantName', width: 26 },
+    { header: 'Company', key: 'company', width: 30 },
+    { header: 'Category', key: 'category', width: 40 },
+    { header: 'Status', key: 'status', width: 16, align: 'center' },
+    { header: 'Score', key: 'score', width: 14, align: 'center' }
+  ];
+
+  const rows = apps.map((app) => {
+    const isScored = Boolean(app.review && !app.review.isDraft);
+    const scoreVal = isScored
+      ? (app.review.weightedScore || Math.round(
+          (app.review.innovationIpScore || 0) +
+          (app.review.teamStrengthScore || 0) +
+          (app.review.businessPlanScore || 0) +
+          (app.review.impactScore || 0)
+        ))
+      : '-';
+
+    const displayCategory = categoryFormatter
+      ? (categoryFormatter(app.category) || app.category || '—')
+      : (app.category || '—');
+
+    return {
+      appId: `#${String(app.id).padStart(2, '0')}`,
+      applicantName: app.applicant_name || app.user_name || '—',
+      company: app.company || app.institute_name || '—',
+      category: displayCategory,
+      status: isScored ? 'Completed' : 'Pending',
+      score: scoreVal
+    };
+  });
+
+  applyExcelStyling(worksheet, title, headers, rows);
+
+  const dateStr = new Date().toISOString().split('T')[0];
+  const safeCatPart = selectedCategory && selectedCategory !== 'ALL'
+    ? `_${selectedCategory.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 35)}`
+    : '';
+  const fileName = `Jury_${tabLabel.toUpperCase()}${safeCatPart}_Applications_${dateStr}.xlsx`;
+  await downloadWorkbook(workbook, fileName);
+};
+
+/**
+ * Export Jury Members List to Excel (.xlsx) with explicit Text formatting on Evaluation Status
+ * so values like "00/03" or "01/03" are never auto-converted to Dates by Excel.
+ */
+export const exportJuryMembersExcel = async (members = [], getEvaluationStatusFn) => {
+  const workbook = new ExcelJS.Workbook();
+  const title = 'OPPI Annual Awards — Jury Members Evaluation Status';
+  const worksheet = workbook.addWorksheet('Jury Members');
+
+  const headers = [
+    { header: 'S. No.', key: 'sno', width: 10, align: 'center', numFmt: '@' },
+    { header: 'Name', key: 'name', width: 26 },
+    { header: 'Email', key: 'email', width: 30 },
+    { header: 'Role / Designation', key: 'role', width: 34 },
+    { header: 'Category', key: 'category', width: 36 },
+    { header: 'Evaluation Status', key: 'evalStatus', width: 20, align: 'center', numFmt: '@' }
+  ];
+
+  const rows = members.map((m, idx) => ({
+    sno: String(idx + 1).padStart(2, '0'),
+    name: m.name || '—',
+    email: m.email || '—',
+    role: m.role || '—',
+    category: m.category || m.Category || '—',
+    evalStatus: String(getEvaluationStatusFn ? getEvaluationStatusFn(m) : '00/00')
+  }));
+
+  applyExcelStyling(worksheet, title, headers, rows);
+
+  const dateStr = new Date().toISOString().split('T')[0];
+  const fileName = `OPPI_Annual_Awards_Jury_Members_${dateStr}.xlsx`;
   await downloadWorkbook(workbook, fileName);
 };
 

@@ -29,7 +29,8 @@ import {
   exportRegistrationsExcel,
   exportDraftApplicationsExcel,
   exportSubmissionsExcel,
-  exportEvaluationRankingExcel
+  exportEvaluationRankingExcel,
+  exportJuryMembersExcel
 } from '../../utils/excelExport';
 import {
   exportRegistrationsWord,
@@ -37,6 +38,7 @@ import {
   exportSubmissionsDossierWord,
   exportSingleApplicationDossierWord
 } from '../../utils/wordExport';
+import { fetchAndDownloadApplicationZip } from '../../utils/applicationDownload';
 import { LogOut, Download, Filter, Eye, EyeOff, Pencil, X, ChevronDown, Plus, Upload, Trash2, ChevronLeft, ChevronRight, FileText } from 'lucide-react';
 import oppiLogo from '../../assets/OPPI-logo-black.png';
 import prabhatImg from '../../assets/Prabhat.png';
@@ -384,56 +386,108 @@ const AdminPortal = () => {
     });
   };
 
-  // Filter handlers
-  const filteredUsers = users.filter(u => {
-    // Only show users with the role 'USER'
-    if (u.role?.toUpperCase() !== 'USER') return false;
+  // Build registration rows: each nomination application (App ID) as a separate entry (newest first),
+  // or one row with '—' if a registered user has not created any application yet.
+  const registrationRows = [];
+  users.forEach(u => {
+    if (u.role?.toUpperCase() !== 'USER') return;
 
     const userApps = getUserApps(u);
-    const org = u.organisation || userApps[0]?.company || userApps[0]?.institute_name || '';
-
-    // Organisation filter
-    if (userOrgFilter !== 'ALL') {
-      if (!isOrgMatch(org, userOrgFilter)) return false;
-    }
-    
-    // Category filter
-    if (userCategoryFilter !== 'ALL') {
-      const hasCat = userApps.some(app => isCategoryMatch(app.category, userCategoryFilter));
-      if (!hasCat) return false;
-    }
-
     const hasSubmitted = userApps.some(app => app.status && app.status !== 'DRAFT');
     const status = userApps.length === 0 ? 'REGISTERED' : (hasSubmitted ? 'SUBMITTED' : 'DRAFT');
 
-    if (userFilter === 'ALL') return true;
-    if (userFilter === 'REGISTERED' || userFilter === 'NEW') return status === 'REGISTERED';
-    return status === userFilter;
+    if (userFilter !== 'ALL') {
+      if (userFilter === 'REGISTERED' || userFilter === 'NEW') {
+        if (status !== 'REGISTERED') return;
+      } else if (status !== userFilter) {
+        return;
+      }
+    }
+
+    const fullName = `${u.firstName || ''} ${u.lastName || ''}`.trim() || '—';
+    const baseOrg = u.organisation || userApps[0]?.company || userApps[0]?.institute_name || '—';
+    const baseMobile = u.mobile || userApps[0]?.applicant_mobile || userApps[0]?.user_mobile || userApps[0]?.mobile || '—';
+    const baseDate = u.createdAt || u.created_at;
+
+    if (userApps.length === 0) {
+      if (userOrgFilter !== 'ALL' && !isOrgMatch(baseOrg, userOrgFilter)) return;
+      if (userCategoryFilter !== 'ALL') return;
+
+      registrationRows.push({
+        rowKey: `user-${u.id}`,
+        sortId: Number(u.id) || 0,
+        user: u,
+        app: null,
+        dateTime: baseDate,
+        appId: '—',
+        organisation: baseOrg,
+        fullName,
+        email: u.email || '—',
+        mobile: baseMobile,
+        category: '—'
+      });
+    } else {
+      userApps.forEach(app => {
+        const rowOrg = u.organisation || app.company || app.institute_name || app.instituteName || '—';
+        const rowCategory = app.category?.trim() || '—';
+
+        if (userOrgFilter !== 'ALL' && !isOrgMatch(rowOrg, userOrgFilter)) return;
+        if (userCategoryFilter !== 'ALL' && !isCategoryMatch(rowCategory, userCategoryFilter)) return;
+
+        registrationRows.push({
+          rowKey: `user-${u.id}-app-${app.id}`,
+          sortId: Number(app.id) || 0,
+          user: u,
+          app,
+          dateTime: app.createdAt || app.created_at || baseDate,
+          appId: `#${String(app.id).padStart(2, '0')}`,
+          organisation: rowOrg,
+          fullName: fullName !== '—' ? fullName : (app.applicant_name || app.user_name || '—'),
+          email: u.email || app.applicant_email || app.user_email || '—',
+          mobile: u.mobile || app.applicant_mobile || app.user_mobile || app.mobile || '—',
+          category: rowCategory
+        });
+      });
+    }
+  });
+
+  registrationRows.sort((a, b) => {
+    const dateA = new Date(a.dateTime || 0).getTime();
+    const dateB = new Date(b.dateTime || 0).getTime();
+    if (dateB !== dateA) return dateB - dateA;
+    return (b.sortId || 0) - (a.sortId || 0);
   });
 
   const ANNUAL_AWARD_CATEGORIES = AWARD_CATEGORIES;
 
-  const filteredApps = apps.filter(app => {
-    const org = app.company || app.institute_name || app.instituteName || '';
+  const filteredApps = apps
+    .filter(app => {
+      const org = app.company || app.institute_name || app.instituteName || '';
 
-    // Organisation filter
-    if (appOrgFilter !== 'ALL') {
-      if (!isOrgMatch(org, appOrgFilter)) return false;
-    }
+      // Organisation filter
+      if (appOrgFilter !== 'ALL') {
+        if (!isOrgMatch(org, appOrgFilter)) return false;
+      }
 
-    // Category filter
-    if (appCategoryFilter !== 'ALL' && !isCategoryMatch(app.category, appCategoryFilter)) return false;
+      // Category filter
+      if (appCategoryFilter !== 'ALL' && !isCategoryMatch(app.category, appCategoryFilter)) return false;
 
-    // Status filter
-    if (appStatusFilter === 'ALL') return true;
-    if (appStatusFilter === 'DRAFT') return app.status === 'DRAFT';
-    if (appStatusFilter === 'SUBMITTED') return app.status === 'SUBMITTED';
-    if (appStatusFilter === 'UNDER_JURY_REVIEW') return app.status === 'UNDER_JURY_REVIEW';
-    if (appStatusFilter === 'JURY') return app.status === 'JURY_APPROVED' || app.status?.startsWith('JURY');
-    if (appStatusFilter === 'PANEL_CHAIR') return app.status?.startsWith('PANEL');
-    if (appStatusFilter === 'REJECTED') return app.status?.endsWith('_REJECTED') || ['VALIDATOR_REJECTED', 'JURY_REJECTED', 'PANEL_REJECTED'].includes(app.status);
-    return true;
-  });
+      // Status filter
+      if (appStatusFilter === 'ALL') return true;
+      if (appStatusFilter === 'DRAFT') return app.status === 'DRAFT';
+      if (appStatusFilter === 'SUBMITTED') return app.status === 'SUBMITTED';
+      if (appStatusFilter === 'UNDER_JURY_REVIEW') return app.status === 'UNDER_JURY_REVIEW';
+      if (appStatusFilter === 'JURY') return app.status === 'JURY_APPROVED' || app.status?.startsWith('JURY');
+      if (appStatusFilter === 'PANEL_CHAIR') return app.status?.startsWith('PANEL');
+      if (appStatusFilter === 'REJECTED') return app.status?.endsWith('_REJECTED') || ['VALIDATOR_REJECTED', 'JURY_REJECTED', 'PANEL_REJECTED'].includes(app.status);
+      return true;
+    })
+    .sort((a, b) => {
+      const dateA = new Date(a.submittedAt || a.submitted_at || a.createdAt || a.created_at || 0).getTime();
+      const dateB = new Date(b.submittedAt || b.submitted_at || b.createdAt || b.created_at || 0).getTime();
+      if (dateB !== dateA) return dateB - dateA;
+      return (Number(b.id) || 0) - (Number(a.id) || 0);
+    });
 
   const displayedJuryMembers = useMemo(() => {
     const juryOnly = panelMembers.filter(m => {
@@ -442,9 +496,7 @@ const AdminPortal = () => {
     });
     const baseList = juryOnly.length > 0 ? juryOnly : panelMembers;
 
-    if (juryCategoryFilter === 'ALL') return baseList;
-
-    return baseList.filter(m => {
+    const filtered = juryCategoryFilter === 'ALL' ? [...baseList] : baseList.filter(m => {
       const cat = m.category || m.Category;
       if (cat && isCategoryMatch(cat, juryCategoryFilter)) return true;
 
@@ -461,6 +513,7 @@ const AdminPortal = () => {
           ? ej.userIds.map(Number)
           : (ej?.userId ? [Number(ej.userId)] : (ej?.id ? [Number(ej.id)] : ((m.user_id || m.userId) ? [Number(m.user_id || m.userId)] : [])));
         const reviewedInCat = evalReport.reviews.some(r => {
+          if (r.is_draft || r.isDraft) return false;
           if (!juryIdList.includes(Number(r.jury_id))) return false;
           const targetApp = apps.find(a => Number(a.id) === Number(r.application_id)) ||
                             evalReport?.applications?.find(a => Number(a.id) === Number(r.application_id));
@@ -470,6 +523,14 @@ const AdminPortal = () => {
       }
 
       return false;
+    });
+
+    // Keep newly added/updated jury members at the top (DESC order)
+    return filtered.sort((a, b) => {
+      const dateA = new Date(a.createdAt || a.created_at || 0).getTime();
+      const dateB = new Date(b.createdAt || b.created_at || 0).getTime();
+      if (dateB !== dateA) return dateB - dateA;
+      return (Number(b.id) || 0) - (Number(a.id) || 0);
     });
   }, [panelMembers, juryCategoryFilter, evalReport, apps]);
 
@@ -491,19 +552,28 @@ const AdminPortal = () => {
 
     let reviewedCount = 0;
     if (evalReport?.reviews && Array.isArray(evalReport.reviews)) {
-      reviewedCount = evalReport.reviews.filter(r => {
-        if (!juryIdList.includes(Number(r.jury_id))) return false;
-        if (!targetCategory) return true;
+      const completedAppIds = new Set();
+      evalReport.reviews.forEach(r => {
+        // Count ONLY finalized/submitted evaluations (exclude draft scores)
+        if (r.is_draft || r.isDraft) return;
+        if (!juryIdList.includes(Number(r.jury_id))) return;
         const targetApp = apps.find(a => Number(a.id) === Number(r.application_id)) ||
                           evalReport?.applications?.find(a => Number(a.id) === Number(r.application_id));
-        return targetApp && isCategoryMatch(targetApp.category, targetCategory);
-      }).length;
+        if (!targetApp || targetApp.status === 'DRAFT') return;
+        if (!targetCategory || isCategoryMatch(targetApp.category, targetCategory)) {
+          completedAppIds.add(Number(r.application_id));
+        }
+      });
+      reviewedCount = completedAppIds.size;
     } else {
       reviewedCount = categoryApps.filter(a => 
-        a.jury_reviews?.some(r => 
-          (r.jury_email && member.email && r.jury_email.toLowerCase() === member.email.toLowerCase()) || 
-          (r.jury_name && member.name && r.jury_name.toLowerCase() === member.name.toLowerCase()) ||
-          (juryIdList.length > 0 && juryIdList.includes(Number(r.jury_id)))
+        a.jury_reviews?.some(r =>
+          !r.isDraft &&
+          !r.is_draft && (
+            (r.jury_email && member.email && r.jury_email.toLowerCase() === member.email.toLowerCase()) || 
+            (r.jury_name && member.name && r.jury_name.toLowerCase() === member.name.toLowerCase()) ||
+            (juryIdList.length > 0 && juryIdList.includes(Number(r.jury_id)))
+          )
         )
       ).length;
     }
@@ -511,25 +581,15 @@ const AdminPortal = () => {
     return `${String(reviewedCount).padStart(2, '0')}/${String(totalCount).padStart(2, '0')}`;
   };
 
-  const downloadJuryCSV = () => {
-    const headers = ['S. No.', 'Name', 'Email', 'Role / Designation', 'Category', 'Evaluation Status'];
-    const rows = displayedJuryMembers.map((m, idx) => [
-      String(idx + 1).padStart(2, '0'),
-      m.name,
-      m.email || '—',
-      m.role || '—',
-      m.category || m.Category || '—',
-      getEvaluationStatus(m)
-    ]);
-    const csvContent = "data:text/csv;charset=utf-8,"
-      + [headers.join(','), ...rows.map(e => e.map(val => `"${val}"`).join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `OPPI_Annual_Awards_Jury_Members_${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+  const downloadJuryExcel = async () => {
+    try {
+      await exportJuryMembersExcel(displayedJuryMembers, getEvaluationStatus);
+      setSuccess('Jury members Excel report downloaded successfully.');
+      setTimeout(() => setSuccess(''), 3500);
+    } catch (err) {
+      console.error('Failed to export Jury Members Excel:', err);
+      setError('Failed to export Jury Members Excel file.');
+    }
   };
 
   const handleAppFilterChange = (filter) => {
@@ -544,16 +604,23 @@ const AdminPortal = () => {
     setShowUserFilterDropdown(false);
   };
 
-  const displayedWinners = pastWinners.filter(w => {
-    if (winnerFilterYear !== 'ALL') {
-      const matchYear = (w.yearStr && w.yearStr === winnerFilterYear) || (String(w.year) === String(winnerFilterYear));
-      if (!matchYear) return false;
-    }
-    if (winnerFilterCategory !== 'ALL') {
-      if (!isCategoryMatch(w.category, winnerFilterCategory)) return false;
-    }
-    return true;
-  });
+  const displayedWinners = pastWinners
+    .filter(w => {
+      if (winnerFilterYear !== 'ALL') {
+        const matchYear = (w.yearStr && w.yearStr === winnerFilterYear) || (String(w.year) === String(winnerFilterYear));
+        if (!matchYear) return false;
+      }
+      if (winnerFilterCategory !== 'ALL') {
+        if (!isCategoryMatch(w.category, winnerFilterCategory)) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const dateA = new Date(a.createdAt || a.created_at || 0).getTime();
+      const dateB = new Date(b.createdAt || b.created_at || 0).getTime();
+      if (dateB !== dateA) return dateB - dateA;
+      return (Number(b.id) || 0) - (Number(a.id) || 0);
+    });
 
   const availableWinnerYears = Array.from(new Set(pastWinners.map(w => w.yearStr || String(w.year)).filter(Boolean)));
   if (!availableWinnerYears.includes('2025-2026')) availableWinnerYears.unshift('2025-2026');
@@ -563,8 +630,8 @@ const AdminPortal = () => {
   const totalAppPages = Math.ceil(filteredApps.length / appPageSize) || 1;
   const paginatedApps = filteredApps.slice((appPage - 1) * appPageSize, appPage * appPageSize);
 
-  const totalUserPages = Math.ceil(filteredUsers.length / userPageSize) || 1;
-  const paginatedUsers = filteredUsers.slice((userPage - 1) * userPageSize, userPage * userPageSize);
+  const totalUserPages = Math.ceil(registrationRows.length / userPageSize) || 1;
+  const paginatedRegistrationRows = registrationRows.slice((userPage - 1) * userPageSize, userPage * userPageSize);
 
   // Final Evaluation and Ranking Juries and List
   const evalJuries = useMemo(() => {
@@ -637,7 +704,12 @@ const AdminPortal = () => {
     });
   }, [evalJuries, evalCategoryFilter, evalReport, apps]);
 
-  const candidateApps = apps.filter(a => a.status !== 'DRAFT');
+  // Only show applications that have been fully scored by all assigned juries (JURY_APPROVED / PANEL_APPROVED).
+  // Applications still under UNDER_JURY_REVIEW or SUBMITTED must not appear in Final Evaluation and Ranking.
+  const candidateApps = apps.filter(a => {
+    const s = (a.status || '').toUpperCase();
+    return s === 'JURY_APPROVED' || s === 'PANEL_APPROVED';
+  });
 
   const processedEvalItems = candidateApps.map((app, idx) => {
     const scores = {};
@@ -788,7 +860,7 @@ const AdminPortal = () => {
     }
   ];
 
-  const effectiveRankingItems = processedEvalItems.length > 0 ? processedEvalItems : demoRankingRows;
+  const effectiveRankingItems = processedEvalItems;
 
   const evaluationRankingList = effectiveRankingItems.filter(item => {
     if (evalCategoryFilter !== 'ALL' && !isCategoryMatch(item.category, evalCategoryFilter)) return false;
@@ -839,24 +911,15 @@ const AdminPortal = () => {
   // CSV download handlers
   const downloadUsersCSV = () => {
     const headers = ['Date & Time', 'App ID', 'Organization', 'Applicant Name', 'Email id', 'Mobile', 'Category'];
-    const rows = filteredUsers.map((u) => {
-      const userApps = getUserApps(u);
-      const appDisplayId = userApps.length > 0 
-        ? userApps.map(a => `#${String(a.id).padStart(2, '0')}`).join(', ') 
-        : '—';
-      const validCategories = Array.from(new Set(userApps.map(a => a.category?.trim()).filter(Boolean)));
-      const categoryStr = validCategories.length > 0 ? validCategories.join(', ') : '—';
-      const mobile = u.mobile || userApps[0]?.applicant_mobile || userApps[0]?.user_mobile || userApps[0]?.mobile || '—';
-      return [
-        formatDateTime(u.createdAt || u.created_at),
-        appDisplayId,
-        u.organisation || userApps[0]?.company || userApps[0]?.institute_name || '—',
-        `${u.firstName || ''} ${u.lastName || ''}`.trim() || '—',
-        u.email || '—',
-        mobile,
-        categoryStr
-      ];
-    });
+    const rows = registrationRows.map((row) => [
+      formatDateTime(row.dateTime),
+      row.appId,
+      row.organisation,
+      row.fullName,
+      row.email,
+      row.mobile,
+      row.category
+    ]);
     const escapeCsv = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
     const csvContent = [headers.map(escapeCsv).join(','), ...rows.map(r => r.map(escapeCsv).join(','))].join('\n');
     const blob = new Blob(['\ufeff' + csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -941,19 +1004,36 @@ const AdminPortal = () => {
   // Multi-format export helpers for Users
   const handleExportUsersExcel = async () => {
     setShowUserExportDropdown(false);
-    await exportRegistrationsExcel(filteredUsers, apps);
+    await exportRegistrationsExcel(registrationRows, apps);
     setSuccess('Registered Members Excel report downloaded.');
     setTimeout(() => setSuccess(''), 3500);
   };
 
   const handleExportUsersWord = () => {
     setShowUserExportDropdown(false);
-    exportRegistrationsWord(filteredUsers, apps);
+    exportRegistrationsWord(registrationRows, apps);
     setSuccess('Registered Members Word Report downloaded.');
     setTimeout(() => setSuccess(''), 3500);
   };
 
   const [downloadingExcel, setDownloadingExcel] = useState(false);
+  const [downloadingAppId, setDownloadingAppId] = useState(null);
+
+  const handleDownloadApplicationZip = async (appId) => {
+    if (!appId) return;
+    setDownloadingAppId(appId);
+    setError('');
+    try {
+      await fetchAndDownloadApplicationZip(appId, { isReviewer: true });
+      setSuccess(`Application #${String(appId).padStart(2, '0')} ZIP downloaded successfully.`);
+      setTimeout(() => setSuccess(''), 3500);
+    } catch (err) {
+      console.error('Failed to download application ZIP:', err);
+      setError(err.message || 'Failed to download application ZIP.');
+    } finally {
+      setDownloadingAppId(null);
+    }
+  };
 
   const handleExportExcel = async (type) => {
     setShowExcelDropdown(false);
@@ -1021,6 +1101,16 @@ const AdminPortal = () => {
   };
 
   // Panel Member CRUD Handlers
+  const getNextSortOrderForType = (typeStr = 'JURY') => {
+    const normalizedType = (typeStr || 'JURY').toUpperCase();
+    const matching = panelMembers.filter(m => {
+      const t = (m.type || m.Type || '').toUpperCase();
+      if (normalizedType === 'JURY') return t === 'JURY' || t === 'JURY_MEMBER';
+      return t === normalizedType;
+    });
+    return matching.length + 1;
+  };
+
   const handleOpenCreateForm = () => {
     setEditingMember(null);
     setPanelName('');
@@ -1028,7 +1118,7 @@ const AdminPortal = () => {
     setPanelType('JURY');
     setPanelCategory(juryCategoryFilter !== 'ALL' ? juryCategoryFilter : ANNUAL_AWARD_CATEGORIES[0]);
     setPanelImagePath('');
-    setPanelSortOrder(panelMembers.length + 1);
+    setPanelSortOrder(getNextSortOrderForType('JURY'));
     setPanelEmail('');
     setPanelPassword('');
     setShowPanelPassword(false);
@@ -1088,6 +1178,14 @@ const AdminPortal = () => {
     }
     if (!panelEmail || !panelEmail.trim()) {
       validationErrors.email = 'Email ID is required.';
+    } else {
+      const emailLower = panelEmail.trim().toLowerCase();
+      const duplicateInPanel = panelMembers.some(
+        m => m.id !== editingMember?.id && m.email && m.email.trim().toLowerCase() === emailLower
+      );
+      if (duplicateInPanel) {
+        validationErrors.email = 'This email is already assigned to another member. Email must be unique.';
+      }
     }
     if (!panelImagePath || !panelImagePath.trim()) {
       validationErrors.image = 'Photo upload is required.';
@@ -1135,7 +1233,12 @@ const AdminPortal = () => {
       setPanelMembers(updatedList || []);
     } catch (err) {
       console.error('Failed to save panel member:', err);
-      setError(err.message || 'Failed to save panel member details.');
+      const errMsg = err.message || 'Failed to save panel member details.';
+      if (errMsg.toLowerCase().includes('email')) {
+        setFieldErrors(prev => ({ ...prev, email: errMsg }));
+      } else {
+        setError(errMsg);
+      }
     } finally {
       setLoading(false);
     }
@@ -1211,6 +1314,9 @@ const AdminPortal = () => {
     }
     if (!winnerYearStr || !winnerYearStr.trim()) {
       validationErrors.yearStr = 'Award Year / Session is required (e.g. 2025-2026).';
+    }
+    if (!editingWinner && (!winnerImagePath || !winnerImagePath.trim())) {
+      validationErrors.image = 'Winner photo upload is required.';
     }
 
     if (Object.keys(validationErrors).length > 0) {
@@ -1377,7 +1483,7 @@ const AdminPortal = () => {
           <div className="dashboard-card">
             <div className="card-header-bar">
               <div className="card-title-group">
-                <h3 className="card-title">Registrations({String(filteredUsers.length).padStart(2, '0')})</h3>
+                <h3 className="card-title">Registrations({String(registrationRows.length).padStart(2, '0')})</h3>
               </div>
 
               <div className="card-actions">
@@ -1434,7 +1540,7 @@ const AdminPortal = () => {
                   </button>
                   {showUserCatDropdown && (
                     <div className="filter-dropdown-menu" style={{ minWidth: '320px', maxHeight: '350px', overflowY: 'auto', right: 0 }}>
-                      <div className="filter-menu-item" onClick={() => { setUserCategoryFilter('ALL'); setShowUserCatDropdown(false); }}>
+                      <div className="filter-menu-item" onClick={() => { setUserCategoryFilter('ALL'); setUserPage(1); setShowUserCatDropdown(false); }}>
                         <strong>All Categories</strong>
                       </div>
                       <div style={{ borderTop: '1px solid #edf2f7', margin: '4px 0' }} />
@@ -1442,7 +1548,7 @@ const AdminPortal = () => {
                         <div
                           key={cat}
                           className={`filter-menu-item ${userCategoryFilter === cat ? 'active' : ''}`}
-                          onClick={() => { setUserCategoryFilter(cat); setShowUserCatDropdown(false); }}
+                          onClick={() => { setUserCategoryFilter(cat); setUserPage(1); setShowUserCatDropdown(false); }}
                         >
                           {cat}
                         </div>
@@ -1489,57 +1595,26 @@ const AdminPortal = () => {
                     <tr>
                       <td colSpan="7" className="table-loading">Loading registrations...</td>
                     </tr>
-                  ) : filteredUsers.length === 0 ? (
+                  ) : registrationRows.length === 0 ? (
                     <tr>
                       <td colSpan="7" className="table-empty">No registrations found.</td>
                     </tr>
                   ) : (
-                    paginatedUsers.map((u) => {
-                      const userApps = getUserApps(u);
-                      const appIds = userApps.map(a => `#${String(a.id).padStart(2, '0')}`);
-                      const organisation = u.organisation || userApps[0]?.company || userApps[0]?.institute_name || '—';
-                      const fullName = `${u.firstName || ''} ${u.lastName || ''}`.trim() || '—';
-                      const mobile = u.mobile || userApps[0]?.applicant_mobile || userApps[0]?.user_mobile || userApps[0]?.mobile || '—';
-                      
-                      const validCategories = Array.from(new Set(userApps.map(a => a.category?.trim()).filter(Boolean)));
-                      let displayedCategories = [];
-                      if (validCategories.length > 0) {
-                        if (userCategoryFilter !== 'ALL') {
-                          const matched = validCategories.find(c => isCategoryMatch(c, userCategoryFilter));
-                          displayedCategories = matched ? [matched] : validCategories;
-                        } else {
-                          displayedCategories = validCategories;
-                        }
-                      }
-
-                      return (
-                        <tr key={u.id}>
-                          <td>{renderDateTimeCell(u.createdAt || u.created_at)}</td>
-                          <td className="id-col">
-                            {appIds.length > 0 ? (
-                              <div className="app-id-chip-list" title={appIds.join(', ')}>
-                                {appIds.map(idStr => (
-                                  <span key={idStr} className="app-id-chip">{idStr}</span>
-                                ))}
-                              </div>
-                            ) : '—'}
-                          </td>
-                          <td style={{ maxWidth: '155px' }}>{organisation}</td>
-                          <td className="bold-text" style={{ maxWidth: '140px' }}>{fullName}</td>
-                          <td className="email-text" style={{ maxWidth: '205px' }}>{u.email || '—'}</td>
-                          <td style={{ whiteSpace: 'nowrap' }}>{mobile}</td>
-                          <td>
-                            {displayedCategories.length > 0 ? (
-                              <div className="reg-category-list" title={displayedCategories.join(', ')}>
-                                {displayedCategories.map((cat, cIdx) => (
-                                  <span key={cIdx} className="reg-category-item">{cat}</span>
-                                ))}
-                              </div>
-                            ) : '—'}
-                          </td>
-                        </tr>
-                      );
-                    })
+                    paginatedRegistrationRows.map((row) => (
+                      <tr key={row.rowKey}>
+                        <td>{renderDateTimeCell(row.dateTime)}</td>
+                        <td className="id-col" style={{ whiteSpace: 'nowrap' }}>
+                          {row.appId !== '—' ? (
+                            <span className="app-id-chip">{row.appId}</span>
+                          ) : '—'}
+                        </td>
+                        <td style={{ maxWidth: '155px' }}>{row.organisation}</td>
+                        <td className="bold-text" style={{ maxWidth: '140px' }}>{row.fullName}</td>
+                        <td className="email-text" style={{ maxWidth: '205px' }}>{row.email}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{row.mobile}</td>
+                        <td style={{ minWidth: '170px', maxWidth: '250px', fontSize: '0.8rem' }}>{row.category}</td>
+                      </tr>
+                    ))
                   )}
                 </tbody>
               </table>
@@ -1547,7 +1622,7 @@ const AdminPortal = () => {
 
             <div className="card-pagination-bar">
               <div className="pagination-info">
-                Showing <strong>{filteredUsers.length === 0 ? 0 : (userPage - 1) * userPageSize + 1}</strong> to <strong>{Math.min(userPage * userPageSize, filteredUsers.length)}</strong> of <strong>{filteredUsers.length}</strong> entries
+                Showing <strong>{registrationRows.length === 0 ? 0 : (userPage - 1) * userPageSize + 1}</strong> to <strong>{Math.min(userPage * userPageSize, registrationRows.length)}</strong> of <strong>{registrationRows.length}</strong> entries
               </div>
               <div className="pagination-controls">
                 <button
@@ -1763,6 +1838,16 @@ const AdminPortal = () => {
                                 Edit
                               </button>
                               <button
+                                type="button"
+                                className="action-btn-pill-download"
+                                onClick={() => handleDownloadApplicationZip(app.id)}
+                                disabled={downloadingAppId === app.id}
+                                title="Download application form details & uploaded files (ZIP)"
+                              >
+                                <Download size={12} />
+                                <span>{downloadingAppId === app.id ? '...' : 'Download'}</span>
+                              </button>
+                              <button
                                 className="action-btn-trash"
                                 onClick={() => handleDeleteApplicationClick(app)}
                                 title="Delete Application"
@@ -1851,7 +1936,7 @@ const AdminPortal = () => {
                   <span>Add Member</span>
                 </button>
 
-                <button className="btn-download-cyan" onClick={downloadJuryCSV} title="Download Jury Members CSV">
+                <button className="btn-download-cyan" onClick={downloadJuryExcel} title="Download Jury Members Excel">
                   <span>DOWNLOAD</span>
                   <Download size={14} />
                 </button>
@@ -2048,11 +2133,15 @@ const AdminPortal = () => {
                             {w.organisation || '—'}
                           </td>
                           <td style={{ textAlign: 'center' }}>
-                            <img
-                              src={getResolvedImage(w.imagePath, 'WINNER')}
-                              alt={w.organisation || 'Past Winner'}
-                              style={{ width: '48px', height: '32px', borderRadius: '4px', objectFit: 'cover', border: '1px solid #cbd5e1', verticalAlign: 'middle' }}
-                            />
+                            {w.imagePath && String(w.imagePath).trim() ? (
+                              <img
+                                src={getResolvedImage(w.imagePath, 'WINNER')}
+                                alt={w.organisation || 'Past Winner'}
+                                style={{ width: '48px', height: '32px', borderRadius: '4px', objectFit: 'cover', border: '1px solid #cbd5e1', verticalAlign: 'middle' }}
+                              />
+                            ) : (
+                              <span style={{ fontSize: '11px', color: '#94a3b8', fontWeight: 600 }}>No Photo</span>
+                            )}
                           </td>
                           <td style={{ fontSize: '13px', color: '#1e293b', fontWeight: '500' }}>
                             {w.category}
@@ -2638,11 +2727,29 @@ const AdminPortal = () => {
                 <div className="modal-form-row">
                   <div className="modal-form-group">
                     <label>Award Category <span className="req">*</span></label>
-                    <select value={winnerCategory} onChange={(e) => setWinnerCategory(e.target.value)}>
-                      {ANNUAL_AWARD_CATEGORIES.map(cat => (
-                        <option key={cat} value={cat}>{cat}</option>
-                      ))}
-                    </select>
+                    {(() => {
+                      const selectedApp = selectedExistingApplicant
+                        ? apps.find(a => String(a.Id || a.id) === String(selectedExistingApplicant))
+                        : null;
+                      const lockedCat = selectedApp?.category?.trim() || '';
+                      const allowedCategories = lockedCat ? [lockedCat] : ANNUAL_AWARD_CATEGORIES;
+                      return (
+                        <>
+                          <select
+                            value={lockedCat || winnerCategory}
+                            onChange={(e) => setWinnerCategory(e.target.value)}
+                            disabled={Boolean(lockedCat)}
+                          >
+                            {allowedCategories.map(cat => (
+                              <option key={cat} value={cat}>{cat}</option>
+                            ))}
+                          </select>
+                          {lockedCat && (
+                            <span className="field-hint-text">Locked to the selected applicant&apos;s nominated category.</span>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
 
                   <div className={`modal-form-group ${fieldErrors.yearStr ? 'has-error' : ''}`}>
@@ -2702,8 +2809,8 @@ const AdminPortal = () => {
                 </div>
 
                 <div className="modal-form-row">
-                  <div className="modal-form-group full-width">
-                    <label>Upload Photo</label>
+                  <div className={`modal-form-group full-width ${fieldErrors.image ? 'has-error' : ''}`}>
+                    <label>Upload Photo {!editingWinner && <span className="req">*</span>}</label>
                     <div className="modal-file-upload-wrapper">
                       <Upload size={18} style={{ color: '#0284c7', marginBottom: '4px' }} />
                       <span style={{ fontSize: '0.8rem', fontWeight: '700', color: '#475569' }}>
@@ -2716,6 +2823,7 @@ const AdminPortal = () => {
                         className="modal-file-input"
                       />
                     </div>
+                    {fieldErrors.image && <span className="field-error-message">⚠️ {fieldErrors.image}</span>}
                   </div>
                 </div>
 

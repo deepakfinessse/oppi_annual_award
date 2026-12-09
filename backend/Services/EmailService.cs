@@ -278,9 +278,9 @@ public class EmailService
         }
     }
 
-    public async Task SendRegistrationEmailAsync(string recipientEmail, string recipientName, int? userId = null)
+    public async Task SendRegistrationEmailAsync(string recipientEmail, string recipientName, int? userId = null, string? frontendBaseUrl = null)
     {
-        var frontendUrl = _config["FrontendUrl"] ?? "https://annualawards.indiaoppi.com";
+        var frontendUrl = (!string.IsNullOrWhiteSpace(frontendBaseUrl) ? frontendBaseUrl : (_config["FrontendUrl"] ?? "https://annualawards.indiaoppi.com")).TrimEnd('/');
         var loginLink = $"{frontendUrl}/login";
 
         string plainTextBody = $@"Dear {recipientName},
@@ -331,9 +331,9 @@ Team - OPPI Awards";
             actionFailure: "SEND_REGISTRATION_EMAIL_FAILED");
     }
 
-    public async Task SendResetPasswordEmailAsync(string recipientEmail, string recipientName, string resetToken, int? userId = null)
+    public async Task SendResetPasswordEmailAsync(string recipientEmail, string recipientName, string resetToken, int? userId = null, string? frontendBaseUrl = null)
     {
-        var frontendUrl = _config["FrontendUrl"] ?? "https://annualawards.indiaoppi.com";
+        var frontendUrl = (!string.IsNullOrWhiteSpace(frontendBaseUrl) ? frontendBaseUrl : (_config["FrontendUrl"] ?? "https://annualawards.indiaoppi.com")).TrimEnd('/');
         var resetLink = $"{frontendUrl}/reset-password?email={Uri.EscapeDataString(recipientEmail)}&token={Uri.EscapeDataString(resetToken)}";
 
         string plainTextBody = $@"Dear {recipientName},
@@ -417,7 +417,7 @@ Team - OPPI Awards";
         string? actionSuccess = null,
         string? actionFailure = null)
     {
-        var frontendUrl = _config["FrontendUrl"] ?? "https://annualawards.indiaoppi.com";
+        var frontendUrl = (_config["FrontendUrl"] ?? "https://annualawards.indiaoppi.com").TrimEnd('/');
         var loginLink = $"{frontendUrl}/login";
 
         string plainTextBody = $@"Dear {recipientName},

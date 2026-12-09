@@ -7,7 +7,7 @@ import './Hero.css';
 
 const Hero = () => {
   // Target deadline for countdown timer
-  const deadline = new Date('2026-09-12T23:59:59+05:30');
+  const deadline = new Date('2027-01-10T23:59:59+05:30');
 
   const [timeLeft, setTimeLeft] = useState({
     days: '00',

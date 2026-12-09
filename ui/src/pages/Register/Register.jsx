@@ -36,6 +36,18 @@ const Register = () => {
   const handleChange = (e) => {
     const { name, value } = e.target;
 
+    if (name === 'firstName' || name === 'middleName' || name === 'lastName') {
+      const lettersOnly = value.replace(/[^A-Za-z\s]/g, '');
+      setFormData(prevState => ({
+        ...prevState,
+        [name]: lettersOnly
+      }));
+      if (fieldErrors[name]) {
+        setFieldErrors(prev => ({ ...prev, [name]: '' }));
+      }
+      return;
+    }
+
     if (name === 'mobileNumber') {
       const digitsOnly = value.replace(/\D/g, '').slice(0, 10);
       setFormData(prevState => ({
@@ -60,14 +72,24 @@ const Register = () => {
 
   const validateForm = () => {
     const errors = {};
+    const nameRegex = /^[A-Za-z\s]+$/;
+
     if (!formData.firstName?.trim()) {
       errors.firstName = 'First Name is required';
+    } else if (!nameRegex.test(formData.firstName.trim())) {
+      errors.firstName = 'First Name must contain only letters';
     } else if (formData.firstName.trim().length < 2) {
       errors.firstName = 'First Name must be at least 2 characters';
     }
 
+    if (formData.middleName?.trim() && !nameRegex.test(formData.middleName.trim())) {
+      errors.middleName = 'Middle Name must contain only letters';
+    }
+
     if (!formData.lastName?.trim()) {
       errors.lastName = 'Last Name is required';
+    } else if (!nameRegex.test(formData.lastName.trim())) {
+      errors.lastName = 'Last Name must contain only letters';
     } else if (formData.lastName.trim().length < 2) {
       errors.lastName = 'Last Name must be at least 2 characters';
     }
@@ -130,13 +152,15 @@ const Register = () => {
     } catch (err) {
       console.error('Registration failed:', err);
       const msg = err.message || '';
+      setCaptchaTrigger(prev => prev + 1);
       if (msg.toLowerCase().includes('captcha')) {
         setFieldErrors({ captcha: msg });
-        setCaptchaTrigger(prev => prev + 1);
       } else if (msg.toLowerCase().includes('email')) {
         setFieldErrors({ emailId: msg });
       } else if (msg.toLowerCase().includes('mobile') || msg.toLowerCase().includes('phone')) {
         setFieldErrors({ mobileNumber: msg });
+      } else if (msg.toLowerCase().includes('middle name') || msg.toLowerCase().includes('middle_name')) {
+        setFieldErrors({ middleName: msg });
       } else if (msg.toLowerCase().includes('last name') || msg.toLowerCase().includes('last_name')) {
         setFieldErrors({ lastName: msg });
       } else if (msg.toLowerCase().includes('first name') || msg.toLowerCase().includes('first_name')) {
@@ -146,7 +170,8 @@ const Register = () => {
         const unmapped = [];
         err.errors.forEach(e => {
           const lower = e.toLowerCase();
-          if (lower.includes('last name') || lower.includes('last_name')) fieldErrMap.lastName = e;
+          if (lower.includes('middle name') || lower.includes('middle_name')) fieldErrMap.middleName = e;
+          else if (lower.includes('last name') || lower.includes('last_name')) fieldErrMap.lastName = e;
           else if (lower.includes('first name') || lower.includes('first_name')) fieldErrMap.firstName = e;
           else if (lower.includes('email')) fieldErrMap.emailId = e;
           else if (lower.includes('mobile') || lower.includes('phone')) fieldErrMap.mobileNumber = e;
@@ -228,11 +253,13 @@ const Register = () => {
                       <input
                         type="text"
                         name="middleName"
+                        className={fieldErrors.middleName ? 'input-error' : ''}
                         placeholder="Middle name"
                         value={formData.middleName}
                         onChange={handleChange}
                         disabled={loading}
                       />
+                      {fieldErrors.middleName && <span className="field-error-msg">{fieldErrors.middleName}</span>}
                     </div>
                     <div className="name-input-container">
                       <input

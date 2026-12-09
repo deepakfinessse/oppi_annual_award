@@ -57,6 +57,43 @@
   overflow-y: auto;
 }
 
+.preview-top-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 1.5rem;
+  padding-bottom: 0.9rem;
+  border-bottom: 2px solid #eff6ff;
+}
+
+.preview-download-zip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: #009be3;
+  color: #ffffff;
+  border: none;
+  border-radius: 7px;
+  padding: 8px 15px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  box-shadow: 0 2px 8px rgba(0, 155, 227, 0.25);
+}
+
+.preview-download-zip-btn:hover:not(:disabled) {
+  background: #0084c3;
+  transform: translateY(-1px);
+}
+
+.preview-download-zip-btn:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
 .preview-app-title {
   font-size: 1.4rem;
   color: var(--primary-dark);

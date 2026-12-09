@@ -6,6 +6,7 @@ import {
   getUser,
   getFileUrl,
   getMySubmissions,
+  getCompanySubmittedCategories,
   createApplication,
   deleteMyApplication
 } from '../../utils/api';
@@ -31,7 +32,7 @@ import {
   FileEdit,
   Loader2
 } from 'lucide-react';
-import JSZip from 'jszip';
+import { downloadApplicationZip, fetchAndDownloadApplicationZip } from '../../utils/applicationDownload';
 import oppiLogo from '../../assets/Oppi-logo.png';
 import exactFigmaBg from '../../assets/form-bg.jpg';
 import Footer from '../../components/Footer/Footer';
@@ -99,6 +100,27 @@ const countWords = (text) => {
   return trimmed.split(/\s+/).filter(Boolean).length;
 };
 
+// Accepts a 10-digit mobile number with optional country/trunk extension (e.g. 9876543210, +91 9876543210, 09876543210)
+const validateMobileWithOptionalExt = (mobile) => {
+  if (!mobile || typeof mobile !== 'string') return false;
+  const trimmed = mobile.trim();
+  if (!trimmed || trimmed.length > 18) return false;
+  if (!/^\+?[\d\s-]+$/.test(trimmed)) return false;
+
+  const sepMatch = trimmed.match(/^(\+\d{1,3}|91|0)[\s-]+([\d\s-]+)$/);
+  if (sepMatch) {
+    const restDigits = sepMatch[2].replace(/\D/g, '');
+    return restDigits.length === 10;
+  }
+
+  const compact = trimmed.replace(/[\s-]+/g, '');
+  if (compact.startsWith('+91')) return compact.length === 13;
+  if (compact.startsWith('+')) return /^\+\d{1,3}\d{10}$/.test(compact);
+  if (compact.startsWith('0')) return compact.length === 11;
+  if (compact.startsWith('91') && compact.length === 12) return true;
+  return /^\d{10}$/.test(compact);
+};
+
 const ApplicationForm = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -128,17 +150,27 @@ const ApplicationForm = () => {
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [isSavingAndExiting, setIsSavingAndExiting] = useState(false);
   const [isDownloadingZip, setIsDownloadingZip] = useState(false);
+  const [downloadingSubId, setDownloadingSubId] = useState(null);
+  const [appSubmittedAt, setAppSubmittedAt] = useState(null);
   const [message, setMessage] = useState({ type: '', text: '' });
   const [fieldErrors, setFieldErrors] = useState({});
   const [appStatus, setAppStatus] = useState('DRAFT');
   const [viewMode, setViewMode] = useState('dashboard'); // 'dashboard' | 'form' | 'preview'
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [showConfirmSubmitModal, setShowConfirmSubmitModal] = useState(false);
+  const [videoModalFile, setVideoModalFile] = useState(null);
+  const [videoPlayError, setVideoPlayError] = useState(false);
 
   // Submissions state
   const [submissions, setSubmissions] = useState([]);
+  const [companySubmittedCategories, setCompanySubmittedCategories] = useState([]);
   const [isLoadingSubmissions, setIsLoadingSubmissions] = useState(true);
   const [isStartingNew, setIsStartingNew] = useState(false);
+  const [isUnsavedNewDraft, setIsUnsavedNewDraft] = useState(false);
+  const [lockedFields, setLockedFields] = useState({
+    organisationName: false,
+    representativeName: false,
+  });
   const [deleteModalState, setDeleteModalState] = useState({ isOpen: false, submission: null, isDeleting: false });
 
   const loggedInUser = getUser();
@@ -188,6 +220,7 @@ const ApplicationForm = () => {
         setAppId(data.id);
         const currentStatus = data.status || 'DRAFT';
         setAppStatus(currentStatus);
+        setAppSubmittedAt(data.submitted_at || data.submittedAt || null);
 
         if (data.user && !targetId) {
           setCurrentUser(data.user);
@@ -199,9 +232,23 @@ const ApplicationForm = () => {
         const rawCat = data.personal_info?.award_category || '';
         const matchedCategory = normalizeCategory(rawCat);
 
+        const resolvedOrg = data.personal_info?.company_name || data.user?.organisation || '';
+        const accountOrg = (data.user?.organisation || currentUser?.organisation || '').trim();
+        const accountRep = (
+          data.user
+            ? `${data.user.first_name || ''} ${data.user.last_name || ''}`.trim()
+            : `${currentUser?.first_name || ''} ${currentUser?.last_name || ''}`.trim()
+        );
+
+        setLockedFields({
+          organisationName: Boolean(accountOrg),
+          representativeName: Boolean(accountRep),
+        });
+        setIsUnsavedNewDraft(false);
+
         setFormData({
           awardCategory: matchedCategory,
-          organisationName: data.personal_info?.company_name || data.user?.organisation || '',
+          organisationName: resolvedOrg,
           representativeName: repName,
           designation: data.personal_info?.designation || '',
           gender: data.user?.gender || '',
@@ -255,8 +302,59 @@ const ApplicationForm = () => {
     init();
   }, [queryAppId, isAdmin]);
 
+  const loadCompanySubmittedCategories = async (companyName, excludeId = null) => {
+    const targetCompany = (companyName || currentUser?.organisation || '').trim();
+    if (!targetCompany) {
+      setCompanySubmittedCategories([]);
+      return [];
+    }
+    try {
+      const cats = await getCompanySubmittedCategories(targetCompany, excludeId);
+      const list = Array.isArray(cats) ? cats : [];
+      setCompanySubmittedCategories(list);
+      return list;
+    } catch (err) {
+      console.error('Failed to load company submitted categories:', err);
+      return [];
+    }
+  };
+
+  useEffect(() => {
+    const companyToCheck = formData.organisationName || currentUser?.organisation || '';
+    if (companyToCheck) {
+      loadCompanySubmittedCategories(companyToCheck, appId);
+    }
+  }, [formData.organisationName, currentUser?.organisation, appId, submissions.length]);
+
   const MAX_NOMINATIONS = 9;
   const isNominationLimitReached = submissions.length >= MAX_NOMINATIONS;
+
+  const ensureApplicationId = async () => {
+    if (appId) return appId;
+    const res = await createApplication(true);
+    if (res && res.id) {
+      setAppId(res.id);
+      return res.id;
+    }
+    throw new Error('Failed to initialize nomination form.');
+  };
+
+  const handleReturnToDashboard = async () => {
+    if (isUnsavedNewDraft && appId && appStatus === 'DRAFT' && !isAdmin) {
+      try {
+        await deleteMyApplication(appId);
+      } catch (err) {
+        console.warn('Could not clean up unsaved new draft:', err);
+      }
+      setAppId(null);
+      setIsUnsavedNewDraft(false);
+    }
+    setMessage({ type: '', text: '' });
+    setFieldErrors({});
+    await loadSubmissions();
+    setViewMode('dashboard');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const handleStartNewNomination = async () => {
     if (isNominationLimitReached) return;
@@ -264,25 +362,33 @@ const ApplicationForm = () => {
     setMessage({ type: '', text: '' });
     setFieldErrors({});
     try {
-      const res = await createApplication(true);
-      if (res && res.id) {
-        setAppId(res.id);
-        setAppStatus('DRAFT');
-        setFormData({
-          awardCategory: '',
-          organisationName: currentUser?.organisation || '',
-          representativeName: `${currentUser?.first_name || ''} ${currentUser?.last_name || ''}`.trim(),
-          designation: '',
-          gender: currentUser?.gender || '',
-          emailId: currentUser?.email || '',
-          mobileNumber: currentUser?.mobile || '',
-          briefDescription: '',
-        });
-        setDocumentFiles([]);
-        setVideoFiles([]);
-        setViewMode('form');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      }
+      const prefilledOrg = (currentUser?.organisation || '').trim();
+      const prefilledRep = `${currentUser?.first_name || ''} ${currentUser?.last_name || ''}`.trim();
+
+      // Do NOT create a DB draft row until the user explicitly saves as draft or uploads/submits
+      setAppId(null);
+      setAppStatus('DRAFT');
+      setAppSubmittedAt(null);
+      setIsUnsavedNewDraft(true);
+      setLockedFields({
+        organisationName: Boolean(prefilledOrg),
+        representativeName: Boolean(prefilledRep),
+      });
+      setFormData({
+        awardCategory: '',
+        organisationName: prefilledOrg,
+        representativeName: prefilledRep,
+        designation: '',
+        gender: currentUser?.gender || '',
+        emailId: currentUser?.email || '',
+        mobileNumber: currentUser?.mobile || '',
+        briefDescription: '',
+      });
+      setDocumentFiles([]);
+      setVideoFiles([]);
+      await loadCompanySubmittedCategories(prefilledOrg, null);
+      setViewMode('form');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       console.error('Failed to start new nomination:', err);
       setMessage({ type: 'error', text: err.message || 'Failed to initialize nomination form.' });
@@ -383,13 +489,35 @@ const ApplicationForm = () => {
     return 'status-badge-review';
   };
 
-  // Find categories user already submitted for
-  const submittedCategories = submissions
-    .filter(s => s.status === 'SUBMITTED' && s.id !== appId)
-    .map(s => (s.category || '').toLowerCase().trim());
+  // Find all categories already submitted for this member company (own submissions + company-wide)
+  const submittedCategories = Array.from(
+    new Set([
+      ...submissions
+        .filter(s => s.status && s.status !== 'DRAFT' && !s.status.endsWith('_REJECTED') && s.id !== appId)
+        .map(s => normalizeCategory(s.category || '').toLowerCase().trim())
+        .filter(Boolean),
+      ...companySubmittedCategories
+        .map(c => normalizeCategory(c || '').toLowerCase().trim())
+        .filter(Boolean),
+    ])
+  );
 
   const handleChange = (e) => {
     const { name, value } = e.target;
+    if (name === 'mobileNumber') {
+      let cleaned = value.replace(/[^\d+\s-]/g, '');
+      if (cleaned.includes('+')) {
+        const startsWithPlus = cleaned.startsWith('+');
+        cleaned = (startsWithPlus ? '+' : '') + cleaned.replace(/\+/g, '');
+      }
+      cleaned = cleaned.slice(0, 16);
+      setFormData(prev => ({ ...prev, mobileNumber: cleaned }));
+      if (fieldErrors.mobileNumber) {
+        setFieldErrors(prev => ({ ...prev, mobileNumber: '' }));
+      }
+      return;
+    }
+
     setFormData(prev => ({ ...prev, [name]: value }));
     if (fieldErrors[name]) {
       setFieldErrors(prev => ({ ...prev, [name]: '' }));
@@ -401,30 +529,54 @@ const ApplicationForm = () => {
     navigate('/login');
   };
 
-  const saveApplicationData = async () => {
-    if (!appId || isReadOnly) return false;
-    const res = await fetch(`${BASE_URL}/application/save/${appId}`, {
+  const saveApplicationData = async (targetIdOverride = null) => {
+    const effectiveId = targetIdOverride || appId;
+    if (!effectiveId || isReadOnly) return { ok: false, message: 'Unable to save application.' };
+    const res = await fetch(`${BASE_URL}/application/save/${effectiveId}`, {
       method: 'POST',
       headers: getHeaders(),
       body: JSON.stringify(formData),
     });
-    return res.ok;
+    if (res.ok) {
+      return { ok: true };
+    }
+    const errBody = await res.json().catch(() => ({}));
+    return { ok: false, message: errBody.message || 'Failed to save application. Please check your details and try again.' };
   };
 
   const handleSaveDraft = async () => {
-    if (!appId) return;
-    setIsSavingDraft(true);
     setMessage({ type: '', text: '' });
+
+    // Validate mobile number if entered
+    if (formData.mobileNumber?.trim() && !validateMobileWithOptionalExt(formData.mobileNumber)) {
+      setFieldErrors(prev => ({
+        ...prev,
+        mobileNumber: 'Please enter a valid 10-digit mobile number (with or without extension, e.g. +91 9876543210).'
+      }));
+      setMessage({ type: 'error', text: 'Please enter a valid 10-digit mobile number before saving.' });
+      return;
+    }
+
+    setIsSavingDraft(true);
     try {
-      const ok = await saveApplicationData();
-      if (ok) {
-        setMessage({ type: 'success', text: 'Application saved as draft successfully!' });
+      const targetId = await ensureApplicationId();
+      const result = await saveApplicationData(targetId);
+      if (result.ok) {
+        setIsUnsavedNewDraft(false);
+        if (isAdmin) {
+          setMessage({ type: 'success', text: 'Application changes saved successfully!' });
+        } else {
+          await loadSubmissions();
+          setMessage({ type: 'success', text: 'Application saved as draft successfully!' });
+          setViewMode('dashboard');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
       } else {
-        setMessage({ type: 'error', text: 'Failed to save draft. Please try again.' });
+        setMessage({ type: 'error', text: result.message || 'Failed to save draft. Please try again.' });
       }
     } catch (err) {
       console.error(err);
-      setMessage({ type: 'error', text: 'Error connecting to server.' });
+      setMessage({ type: 'error', text: err.message || 'Error connecting to server.' });
     } finally {
       setIsSavingDraft(false);
     }
@@ -437,6 +589,8 @@ const ApplicationForm = () => {
     const errors = {};
     if (!formData.awardCategory) {
       errors.awardCategory = 'Please select an Award Category.';
+    } else if (submittedCategories.includes(normalizeCategory(formData.awardCategory).toLowerCase().trim())) {
+      errors.awardCategory = `An application has already been submitted for your member company in '${formData.awardCategory}'. Please choose a different category.`;
     }
     if (!formData.organisationName?.trim()) {
       errors.organisationName = 'Please enter Organisation Name.';
@@ -460,11 +614,8 @@ const ApplicationForm = () => {
     }
     if (!formData.mobileNumber?.trim()) {
       errors.mobileNumber = 'Please enter Mobile Number.';
-    } else {
-      const cleanPhone = formData.mobileNumber.replace(/[^0-9]/g, '');
-      if (cleanPhone.length < 10) {
-        errors.mobileNumber = 'Please enter a valid 10-digit mobile number.';
-      }
+    } else if (!validateMobileWithOptionalExt(formData.mobileNumber)) {
+      errors.mobileNumber = 'Please enter a valid 10-digit mobile number (with or without extension, e.g. +91 9876543210).';
     }
     const descWords = countWords(formData.briefDescription);
     if (!formData.briefDescription?.trim()) {
@@ -501,12 +652,18 @@ const ApplicationForm = () => {
     setIsSavingDraft(true);
 
     try {
-      await saveApplicationData();
+      const targetId = await ensureApplicationId();
+      const result = await saveApplicationData(targetId);
+      if (!result.ok) {
+        setMessage({ type: 'error', text: result.message || 'Please check your form details and try again.' });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
       setViewMode('preview');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       console.error('Error saving before preview:', err);
-      setViewMode('preview');
+      setMessage({ type: 'error', text: err.message || 'Error saving application. Please try again.' });
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
       setIsSavingDraft(false);
@@ -515,22 +672,39 @@ const ApplicationForm = () => {
 
   // Save & Exit handler from preview
   const handleSaveAndExit = async () => {
-    if (!appId) return;
-    setIsSavingAndExiting(true);
     setMessage({ type: '', text: '' });
+
+    if (formData.mobileNumber?.trim() && !validateMobileWithOptionalExt(formData.mobileNumber)) {
+      setMessage({ type: 'error', text: 'Please enter a valid 10-digit mobile number (with or without extension, e.g. +91 9876543210).' });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    setIsSavingAndExiting(true);
     try {
-      const ok = await saveApplicationData();
-      if (ok) {
-        setMessage({ type: 'success', text: 'Application saved successfully. Exiting...' });
-        setTimeout(() => {
-          navigate(isAdmin ? '/admin' : '/');
-        }, 1200);
+      const targetId = await ensureApplicationId();
+      const result = await saveApplicationData(targetId);
+      if (result.ok) {
+        setIsUnsavedNewDraft(false);
+        if (isAdmin) {
+          setMessage({ type: 'success', text: 'Application saved successfully. Exiting...' });
+          setTimeout(() => {
+            navigate('/admin');
+          }, 800);
+        } else {
+          await loadSubmissions();
+          setMessage({ type: 'success', text: 'Application saved as draft successfully!' });
+          setViewMode('dashboard');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
       } else {
-        setMessage({ type: 'error', text: 'Failed to save application.' });
+        setMessage({ type: 'error', text: result.message || 'Failed to save application.' });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     } catch (err) {
       console.error(err);
-      setMessage({ type: 'error', text: 'Error connecting to server.' });
+      setMessage({ type: 'error', text: err.message || 'Error connecting to server.' });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
       setIsSavingAndExiting(false);
     }
@@ -538,28 +712,38 @@ const ApplicationForm = () => {
 
   // Final submit & exit handler
   const handleSubmitAndExit = async () => {
-    if (!appId || isReadOnly) return;
+    if (isReadOnly) return;
 
     setIsSubmitting(true);
     setMessage({ type: '', text: '' });
 
     try {
       // Ensure latest data is saved first
-      await saveApplicationData();
+      const targetId = await ensureApplicationId();
+      const saveResult = await saveApplicationData(targetId);
+      if (!saveResult.ok) {
+        setMessage({ type: 'error', text: saveResult.message || 'Failed to save application before submission.' });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
 
       // Submit application
-        const res = await fetch(`${BASE_URL}/application/submit/${appId}`, {
-          method: 'POST',
-          headers: getHeaders(),
-        });
+      const res = await fetch(`${BASE_URL}/application/submit/${targetId}`, {
+        method: 'POST',
+        headers: getHeaders(),
+      });
 
-        if (res.ok) {
-          setAppStatus('SUBMITTED');
-          await loadSubmissions();
-          setShowSubmitModal(true);
-        } else {
-        const data = await res.json();
+      if (res.ok) {
+        setIsUnsavedNewDraft(false);
+        setAppStatus('SUBMITTED');
+        setAppSubmittedAt(new Date().toISOString());
+        await loadSubmissions();
+        await loadCompanySubmittedCategories(formData.organisationName, targetId);
+        setShowSubmitModal(true);
+      } else {
+        const data = await res.json().catch(() => ({}));
         setMessage({ type: 'error', text: data.message || 'Failed to submit application.' });
+        await loadCompanySubmittedCategories(formData.organisationName, targetId);
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     } catch (err) {
@@ -571,112 +755,47 @@ const ApplicationForm = () => {
     }
   };
 
-  // Download Application Form (ZIP)
-  const handleDownloadZip = async () => {
-    setIsDownloadingZip(true);
+  const handleDownloadAttachedFile = async (file, fallbackName = 'attachment') => {
+    const fUrl = getFileUrl(file?.FilePath || file?.filePath);
+    const fName = file?.FileName || file?.fileName || fallbackName;
+    if (!fUrl) return;
     try {
-      const zip = new JSZip();
-
-      // Formatted application summary HTML
-      const summaryHtml = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <title>OPPI Annual Awards - Application Dossier</title>
-  <style>
-    body { font-family: 'Segoe UI', Arial, sans-serif; color: #1e293b; margin: 40px; line-height: 1.6; }
-    .header { border-bottom: 3px solid #009be3; padding-bottom: 12px; margin-bottom: 24px; }
-    h1 { color: #009be3; font-size: 24px; margin: 0 0 6px 0; }
-    .subtitle { color: #64748b; font-size: 14px; margin: 0; }
-    .section-box { border: 1px solid #cbd5e1; border-radius: 8px; padding: 20px; margin-bottom: 24px; }
-    .section-title { font-size: 16px; font-weight: bold; color: #0f172a; margin-bottom: 12px; }
-    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-    th, td { border: 1px solid #cbd5e1; padding: 10px 14px; text-align: left; font-size: 13.5px; }
-    th { background: #f8fafc; color: #0f172a; width: 32%; }
-    td { color: #334155; }
-    .desc-content { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 14px; white-space: pre-wrap; font-size: 13.5px; color: #334155; margin-top: 8px; }
-    .footer { font-size: 12px; color: #94a3b8; margin-top: 30px; border-top: 1px solid #e2e8f0; padding-top: 10px; }
-  </style>
-</head>
-<body>
-  <div class="header">
-    <h1>Organisation of Pharmaceutical Producers of India (OPPI)</h1>
-    <p class="subtitle">OPPI Annual Awards Nomination Dossier • Application #${appId || ''}</p>
-  </div>
-
-  <div class="section-box">
-    <div class="section-title">Nomination Information</div>
-    <table>
-      <tr><th>Award Category</th><td><strong>${formData.awardCategory || '—'}</strong></td></tr>
-      <tr><th>Organisation Name</th><td>${formData.organisationName || '—'}</td></tr>
-      <tr><th>Representative Name</th><td>${formData.representativeName || '—'}</td></tr>
-      <tr><th>Designation</th><td>${formData.designation || '—'}</td></tr>
-      <tr><th>Gender</th><td>${formData.gender || '—'}</td></tr>
-      <tr><th>Email Id</th><td>${formData.emailId || '—'}</td></tr>
-      <tr><th>Mobile number</th><td>${formData.mobileNumber || '—'}</td></tr>
-      <tr><th>Application Status</th><td><strong>${appStatus || 'DRAFT'}</strong></td></tr>
-    </table>
-  </div>
-
-  <div class="section-box">
-    <div class="section-title">Brief Description</div>
-    <div class="desc-content">${formData.briefDescription || 'No description provided.'}</div>
-  </div>
-
-  <div class="section-box">
-    <div class="section-title">Attached Supporting Files</div>
-    <table>
-      <thead>
-        <tr><th>Type</th><th>File Name</th></tr>
-      </thead>
-      <tbody>
-        ${documentFiles.map(d => `<tr><td>Document</td><td>${d.FileName || d.fileName || 'document.pdf'}</td></tr>`).join('')}
-        ${videoFiles.map(v => `<tr><td>Video</td><td>${v.FileName || v.fileName || 'video.mp4'}</td></tr>`).join('')}
-        ${documentFiles.length === 0 && videoFiles.length === 0 ? '<tr><td colspan="2">No files attached</td></tr>' : ''}
-      </tbody>
-    </table>
-  </div>
-
-  <div class="footer">
-    Generated on ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST • OPPI Annual Awards
-  </div>
-</body>
-</html>`;
-
-      zip.file("Application_Summary.html", summaryHtml);
-
-      // Download and bundle attached documents and videos
-      const allFiles = [
-        ...documentFiles.map(f => ({ ...f, folder: 'Documents' })),
-        ...videoFiles.map(f => ({ ...f, folder: 'Videos' }))
-      ];
-
-      for (const file of allFiles) {
-        const fUrl = getFileUrl(file.FilePath || file.filePath);
-        const fName = file.FileName || file.fileName || `file_${file.Id || '1'}`;
-        if (fUrl) {
-          try {
-            const resp = await fetch(fUrl);
-            if (resp.ok) {
-              const blob = await resp.blob();
-              zip.file(`${file.folder}/${fName}`, blob);
-            }
-          } catch (err) {
-            console.warn(`Could not add ${fName} to zip:`, err);
-          }
-        }
-      }
-
-      const content = await zip.generateAsync({ type: 'blob' });
-      const url = URL.createObjectURL(content);
+      const resp = await fetch(fUrl);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      a.href = url;
-      const safeOrg = (formData.organisationName || 'OPPI_Nomination').replace(/[^a-zA-Z0-9_-]/g, '_');
-      a.download = `OPPI_Application_${safeOrg}_App${appId || ''}.zip`;
+      a.href = blobUrl;
+      a.download = fName;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      URL.revokeObjectURL(blobUrl);
+    } catch (err) {
+      console.warn('Direct blob download failed, falling back to link download:', err);
+      const a = document.createElement('a');
+      a.href = fUrl;
+      a.download = fName;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
+  };
+
+  // Download currently open Application Form (ZIP with details + documents + videos)
+  const handleDownloadZip = async () => {
+    setIsDownloadingZip(true);
+    try {
+      await downloadApplicationZip({
+        appId,
+        status: appStatus,
+        submittedAt: appSubmittedAt,
+        ...formData,
+        documentFiles,
+        videoFiles
+      });
     } catch (err) {
       console.error('ZIP generation failed:', err);
       alert('Could not download ZIP. Please try again.');
@@ -685,8 +804,22 @@ const ApplicationForm = () => {
     }
   };
 
+  // Download any individual submission row directly from My Submissions table
+  const handleDownloadSubmissionRow = async (subId) => {
+    if (!subId) return;
+    setDownloadingSubId(subId);
+    try {
+      await fetchAndDownloadApplicationZip(subId, { isReviewer: isAdmin });
+    } catch (err) {
+      console.error('Submission ZIP download failed:', err);
+      alert(err.message || 'Could not download application ZIP. Please try again.');
+    } finally {
+      setDownloadingSubId(null);
+    }
+  };
+
   const handleFileUpload = async (section, files) => {
-    if (!appId || !files || files.length === 0 || isReadOnly) return;
+    if (!files || files.length === 0 || isReadOnly) return;
 
     const errorKey = section === 'document' ? 'documentFiles' : 'videoFiles';
     setFieldErrors(prev => ({ ...prev, [errorKey]: '' }));
@@ -756,7 +889,8 @@ const ApplicationForm = () => {
     fd.append('files', file);
 
     try {
-      const res = await fetch(`${BASE_URL}/application/upload/${appId}/${section}`, {
+      const targetId = await ensureApplicationId();
+      const res = await fetch(`${BASE_URL}/application/upload/${targetId}/${section}`, {
         method: 'POST',
         headers: getHeaders(false),
         body: fd,
@@ -834,10 +968,7 @@ const ApplicationForm = () => {
             {!isAdmin && viewMode !== 'dashboard' && (
               <button
                 type="button"
-                onClick={() => {
-                  loadSubmissions();
-                  setViewMode('dashboard');
-                }}
+                onClick={handleReturnToDashboard}
                 className="btn-header-pill btn-dashboard-nav"
               >
                 <List size={15} />
@@ -931,12 +1062,12 @@ const ApplicationForm = () => {
                   <table className="submissions-table">
                     <thead>
                       <tr>
-                        <th style={{ width: '15%' }}>Submission ID</th>
-                        <th style={{ width: '22%' }}>Nominee Name</th>
-                        <th style={{ width: '28%' }}>Category</th>
-                        <th style={{ width: '13%' }}>Status</th>
+                        <th style={{ width: '13%' }}>Submission ID</th>
+                        <th style={{ width: '20%' }}>Nominee Name</th>
+                        <th style={{ width: '25%' }}>Category</th>
+                        <th style={{ width: '12%' }}>Status</th>
                         <th style={{ width: '12%' }}>Submitted On</th>
-                        <th style={{ width: '10%' }}>Action</th>
+                        <th style={{ width: '18%' }}>Action</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -962,7 +1093,22 @@ const ApplicationForm = () => {
                                 >
                                   {isSubSubmitted ? 'View' : 'Edit'}
                                 </button>
-                                {!isSubSubmitted && (
+                                {isSubSubmitted ? (
+                                  <button
+                                    type="button"
+                                    className="btn-table-download"
+                                    onClick={() => handleDownloadSubmissionRow(sub.id)}
+                                    disabled={downloadingSubId === sub.id}
+                                    title="Download application form details & uploaded files (ZIP)"
+                                  >
+                                    {downloadingSubId === sub.id ? (
+                                      <Loader2 size={14} className="animate-spin" />
+                                    ) : (
+                                      <Download size={14} />
+                                    )}
+                                    <span>{downloadingSubId === sub.id ? 'Downloading...' : 'Download'}</span>
+                                  </button>
+                                ) : (
                                   <button
                                     type="button"
                                     className="btn-table-delete"
@@ -989,10 +1135,7 @@ const ApplicationForm = () => {
               <button
                 type="button"
                 className="btn-back-to-dashboard"
-                onClick={() => {
-                  loadSubmissions();
-                  setViewMode('dashboard');
-                }}
+                onClick={handleReturnToDashboard}
               >
                 <ArrowLeft size={16} />
                 <span>Back to My Submissions</span>
@@ -1058,15 +1201,16 @@ const ApplicationForm = () => {
                     : 'This is just the preview of your application. Check for any errors as you can not make changes after “Submit”'}
                 </p>
               </div>
-              {/* <button
+              <button
                 type="button"
                 className="btn-download-zip"
                 onClick={handleDownloadZip}
                 disabled={isDownloadingZip}
+                title="Download application form details, brief description, uploaded documents and videos"
               >
-                <Download size={16} />
-                <span>{isDownloadingZip ? 'DOWNLOADING...' : 'DOWNLOAD APPLICATION FORM(ZIP)'}</span>
-              </button> */}
+                {isDownloadingZip ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
+                <span>{isDownloadingZip ? 'DOWNLOADING...' : 'DOWNLOAD FORM (ZIP)'}</span>
+              </button>
             </div>
 
             {message.text && (
@@ -1120,14 +1264,9 @@ const ApplicationForm = () => {
 
               {/* Brief Description */}
               <div className="preview-desc-section">
-                <div className="label-with-counter">
-                  <label className="preview-desc-label">
-                    Brief Description <span className="required">*</span>
-                  </label>
-                  <span className="word-counter-badge">
-                    {countWords(formData.briefDescription)} / 500 words
-                  </span>
-                </div>
+                <label className="preview-desc-label">
+                  Brief Description <span className="required">*</span>
+                </label>
                 <div className="preview-desc-content">
                   {formData.briefDescription || 'No description provided.'}
                 </div>
@@ -1148,13 +1287,24 @@ const ApplicationForm = () => {
                         <span className="preview-file-name" title={file.FileName || file.fileName}>
                           {file.FileName || file.fileName || 'document.pdf'}
                         </span>
-                        <button
-                          type="button"
-                          className="btn-view-file"
-                          onClick={() => window.open(getFileUrl(file.FilePath || file.filePath), '_blank')}
-                        >
-                          View File
-                        </button>
+                        <div className="preview-file-actions">
+                          <button
+                            type="button"
+                            className="btn-view-file"
+                            onClick={() => window.open(getFileUrl(file.FilePath || file.filePath), '_blank', 'noopener,noreferrer')}
+                          >
+                            View File
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-download-file"
+                            onClick={() => handleDownloadAttachedFile(file, 'document.pdf')}
+                            title="Download Document"
+                          >
+                            <Download size={14} />
+                            <span>Download</span>
+                          </button>
+                        </div>
                       </div>
                     ))}
                     {videoFiles.map((file, idx) => (
@@ -1163,13 +1313,27 @@ const ApplicationForm = () => {
                         <span className="preview-file-name" title={file.FileName || file.fileName}>
                           {file.FileName || file.fileName || 'video.mp4'}
                         </span>
-                        <button
-                          type="button"
-                          className="btn-view-file"
-                          onClick={() => window.open(getFileUrl(file.FilePath || file.filePath), '_blank')}
-                        >
-                          View File
-                        </button>
+                        <div className="preview-file-actions">
+                          <button
+                            type="button"
+                            className="btn-view-file"
+                            onClick={() => {
+                              setVideoPlayError(false);
+                              setVideoModalFile(file);
+                            }}
+                          >
+                            Play Video
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-download-file"
+                            onClick={() => handleDownloadAttachedFile(file, 'video.mp4')}
+                            title="Download Video"
+                          >
+                            <Download size={14} />
+                            <span>Download</span>
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </>
@@ -1287,7 +1451,7 @@ const ApplicationForm = () => {
                     <div className="dropdown-options-menu">
                       {AWARD_CATEGORIES.map((cat, idx) => {
                         const isSelected = formData.awardCategory === cat;
-                        const isAlreadySubmitted = submittedCategories.includes(cat.toLowerCase().trim());
+                        const isAlreadySubmitted = submittedCategories.includes(normalizeCategory(cat).toLowerCase().trim());
                         return (
                           <div
                             key={idx}
@@ -1334,7 +1498,8 @@ const ApplicationForm = () => {
                     placeholder="enter your registered organisation name"
                     value={formData.organisationName}
                     onChange={handleChange}
-                    disabled={isReadOnly}
+                    disabled={isReadOnly || (!isAdmin && lockedFields.organisationName)}
+                    title={!isAdmin && lockedFields.organisationName ? 'Pre-populated from your registered account' : undefined}
                     className={fieldErrors.organisationName ? 'input-error' : ''}
                   />
                   {fieldErrors.organisationName && (
@@ -1355,7 +1520,8 @@ const ApplicationForm = () => {
                     placeholder="enter representative name"
                     value={formData.representativeName}
                     onChange={handleChange}
-                    disabled={isReadOnly}
+                    disabled={isReadOnly || (!isAdmin && lockedFields.representativeName)}
+                    title={!isAdmin && lockedFields.representativeName ? 'Pre-populated from your registered account' : undefined}
                     className={fieldErrors.representativeName ? 'input-error' : ''}
                   />
                   {fieldErrors.representativeName && (
@@ -1468,9 +1634,10 @@ const ApplicationForm = () => {
                     Mobile Number <span className="required">*</span>
                   </label>
                   <input
-                    type="text"
+                    type="tel"
                     name="mobileNumber"
                     placeholder="+91 00000 00000"
+                    maxLength={16}
                     value={formData.mobileNumber}
                     onChange={handleChange}
                     disabled={isReadOnly && !isAdmin}
@@ -1760,8 +1927,28 @@ const ApplicationForm = () => {
 
       {/* Final Submission Confirmation Modal */}
       {showConfirmSubmitModal && (
-        <div className="submission-modal-backdrop">
-          <div className="submission-modal-box confirm-submit-modal-box" role="dialog" aria-modal="true" aria-labelledby="confirm-submit-title">
+        <div
+          className="submission-modal-backdrop"
+          onClick={() => !isSubmitting && setShowConfirmSubmitModal(false)}
+        >
+          <div
+            className="submission-modal-box confirm-submit-modal-box"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="confirm-submit-title"
+            style={{ position: 'relative' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="confirm-modal-close-x"
+              onClick={() => setShowConfirmSubmitModal(false)}
+              disabled={isSubmitting}
+              aria-label="Close confirmation dialog"
+              title="Close"
+            >
+              <X size={20} />
+            </button>
             <div className="submission-modal-icon confirm-warning-badge">
               <AlertCircle size={46} color="#d97706" />
             </div>
@@ -1778,14 +1965,11 @@ const ApplicationForm = () => {
             <div className="submission-modal-actions">
               <button
                 type="button"
-                className="btn-modal-download"
-                onClick={() => {
-                  setShowConfirmSubmitModal(false);
-                  handleSubmitAndExit();
-                }}
+                className="btn-modal-cancel"
+                onClick={() => setShowConfirmSubmitModal(false)}
                 disabled={isSubmitting}
               >
-                <span>Submit</span>
+                Cancel
               </button>
               <button
                 type="button"
@@ -1798,6 +1982,84 @@ const ApplicationForm = () => {
                 disabled={isSubmitting}
               >
                 Edit Application
+              </button>
+              <button
+                type="button"
+                className="btn-modal-download"
+                onClick={() => {
+                  setShowConfirmSubmitModal(false);
+                  handleSubmitAndExit();
+                }}
+                disabled={isSubmitting}
+              >
+                <span>Submit</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Inline Video Player Modal */}
+      {videoModalFile && (
+        <div
+          className="submission-modal-backdrop"
+          onClick={() => setVideoModalFile(null)}
+        >
+          <div
+            className="video-player-modal-box"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="video-player-modal-header">
+              <h3 className="video-player-modal-title" title={videoModalFile.FileName || videoModalFile.fileName}>
+                <Video size={18} />
+                <span>{videoModalFile.FileName || videoModalFile.fileName || 'Uploaded Video'}</span>
+              </h3>
+              <button
+                type="button"
+                className="video-modal-close-btn"
+                onClick={() => setVideoModalFile(null)}
+                aria-label="Close video player"
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <div className="video-player-modal-body">
+              {!videoPlayError ? (
+                <video
+                  key={getFileUrl(videoModalFile.FilePath || videoModalFile.filePath)}
+                  src={getFileUrl(videoModalFile.FilePath || videoModalFile.filePath)}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  className="video-player-element"
+                  onError={() => setVideoPlayError(true)}
+                >
+                  Your browser does not support embedded playback of this video format.
+                </video>
+              ) : (
+                <div className="video-play-fallback">
+                  <Video size={40} color="#64748b" />
+                  <p>This video format (e.g., MOV/HEVC) cannot be played directly in your browser. Please download the video to play it on your device.</p>
+                </div>
+              )}
+            </div>
+            <div className="video-player-modal-footer">
+              <button
+                type="button"
+                className="btn-download-file"
+                onClick={() => handleDownloadAttachedFile(videoModalFile, 'video.mp4')}
+              >
+                <Download size={15} />
+                <span>Download Video</span>
+              </button>
+              <button
+                type="button"
+                className="btn-modal-cancel"
+                onClick={() => setVideoModalFile(null)}
+              >
+                Close
               </button>
             </div>
           </div>
