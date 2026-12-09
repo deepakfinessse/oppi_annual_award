@@ -1,4 +1,4 @@
-//export const BASE_URL = import.meta.env.VITE_API_URL || 'https://oppi.nivyam.com/api';
+//export const BASE_URL = import.meta.env.VITE_API_URL || 'https://annualawards.indiaoppi.com/api';
 export const BASE_URL = import.meta.env.VITE_API_URL || '/api';
 
 export const getFileUrl = (path) => {

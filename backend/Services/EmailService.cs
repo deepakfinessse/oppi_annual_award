@@ -199,7 +199,7 @@ public class EmailService
             TextBody = plainTextBody
         };
 
-        var publicLogoUrl = _config["LogoUrl"] ?? "https://oppi.nivyam.com/uploads/Oppi-logo.png";
+        var publicLogoUrl = _config["LogoUrl"] ?? "https://annualawards.indiaoppi.com/uploads/Oppi-logo.png";
         string logoSrc = publicLogoUrl;
 
         var logoBytes = GetLogoBytes();
