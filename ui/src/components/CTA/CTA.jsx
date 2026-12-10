@@ -24,7 +24,7 @@ const CTA = () => {
           Your research deserves to be celebrated
         </h2>
         <p className="cta-annual-subtitle">
-          Join India's most distinguished roster of pharmaceutical innovators. Applications close on 15th July 2026.
+          Join India's most distinguished roster of pharmaceutical innovators. Applications close on 10 January 2027.
         </p>
         
         <Link to="/login" className="cta-annual-btn">
